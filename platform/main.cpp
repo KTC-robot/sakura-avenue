@@ -46,7 +46,7 @@ bool configOk = false;
 int stopFrames = 0;
 uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0,
          heartbeatCount = 0;
-uint64_t lastStepUs = 0;
+uint32_t lastStepUs = 0;
 
 bool interlockOk() {
   if (kInterlockGpio < 0)
@@ -179,7 +179,8 @@ void loop() {
     bus.recover();
   }
 
-  uint64_t nowUs = micros();
+  // micros()は約71分で折り返す。uint32_tの差分なら折り返しをまたいでも正しい。
+  uint32_t nowUs = micros();
   if (nowUs - lastStepUs >= kPeriodUs) {
     float dt = (nowUs - lastStepUs) * 1e-6f;
     lastStepUs = nowUs;

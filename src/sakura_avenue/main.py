@@ -13,6 +13,8 @@ from .session import ArmSession
 
 log = logging.getLogger(__name__)
 STATUS_TIMEOUT_S = 3.0  # ハートビート(1秒周期)がこの時間途絶えたら警告
+# 受信側の指令タイムアウト[s]。C++ default_timeout_ms / safety.Safety の既定値と同じ。
+RECEIVER_TIMEOUT_S = 0.18
 
 
 def _new_state(device) -> ControllerState:
@@ -48,6 +50,13 @@ def main() -> None:
     args = parser.parse_args()
     if not 1 <= args.hz <= 200:
         parser.error("hz must be 1..200")
+    # 送信間隔がタイムアウトを超えるとARMパケットでFAULTし、永久にARMできない。
+    # sleepの揺らぎを見込み、間隔はタイムアウトの半分以下にする。
+    if not args.no_arm and 1 / args.hz > RECEIVER_TIMEOUT_S / 2:
+        parser.error(
+            f"hz must be >= {2 / RECEIVER_TIMEOUT_S:.1f} when auto-ARM is enabled"
+            " (use --no-arm for slower rates)"
+        )
     try:
         session_args = dict(
             link_time=args.link_time,

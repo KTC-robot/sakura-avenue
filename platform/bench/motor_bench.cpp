@@ -132,6 +132,7 @@ void handle(const String &cmd, uint32_t now) {
       p.reset();
     active = id - 1;
     targetRpm = rpm;
+    openLoop = false; // 直前の 'c' の開ループを解除し、PIで追従させる
     runStart = now;
     Serial.printf("[bench] RUN ID%d target=%.0f rpm for %lu ms\n", id, rpm,
                   static_cast<unsigned long>(kRunMs));

@@ -219,3 +219,52 @@ def test_receiver_recovers_when_it_was_not_ready_at_first():
         seq, now = seq + 1, now + 0.02
     assert safety.state == State.ARMED
     assert s.phase == Phase.DRIVING
+
+
+def test_cli_rejects_auto_arm_rate_slower_than_receiver_timeout(monkeypatch):
+    import sakura_avenue.main as pilot
+
+    monkeypatch.setattr("sys.argv", ["sakura-pilot", "--hz", "5"])
+    with pytest.raises(SystemExit):
+        pilot.main()
+
+
+def test_cli_accepts_slow_rate_with_no_arm(monkeypatch):
+    import sakura_avenue.main as pilot
+
+    packets, clock, calls = [], {"t": 0.0}, {"n": 0}
+
+    def read_events(timeout):
+        calls["n"] += 1
+        if calls["n"] > 3:
+            raise KeyboardInterrupt
+        return []
+
+    fake = SimpleNamespace(axis_info={}, read_events=read_events, close=lambda: None)
+
+    class Transport:
+        def __init__(self, *args):
+            pass
+
+        def send(self, packet):
+            packets.append(packet)
+
+        def poll_status(self):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pilot, "find_controller", lambda: fake)
+    monkeypatch.setattr(pilot, "UdpTransport", Transport)
+    monkeypatch.setattr(pilot.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(
+        pilot.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + 0.2)
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000"]
+        + ["--hz", "5", "--no-arm"],
+    )
+    pilot.main()
+    assert packets and {p.action for p in packets} == {pilot.Action.DISARM}

@@ -34,17 +34,30 @@ void vehicle_config_test() {
   assert(near(lim.max_motor_rpm, kMotorMaxRpm * 0.8f));
   assert(peak >= lim.max_motor_rpm * 0.95f);
   assert(kOverspeedRpm >= kMotorMaxRpm);
-  // 符号の構造: 前進は前の2輪(ID3,ID1)が同符号、後の2輪(ID2,ID4)が逆符号。
-  auto f = omni.motor_rpm({0.08f, 0, 0}); // index = ID-1
-  assert(f[2] * f[0] > 0 && f[1] * f[3] > 0 && f[2] * f[1] < 0);
+  // 取り付け符号を外し、接線(反時計回り)方向の値で比べる。index = ID-1。
+  auto tangential = [&](DriveCommand c) {
+    auto r = omni.motor_rpm(c);
+    for (auto &s : kSlots)
+      r[s.id - 1] *= s.sign;
+    return r;
+  };
+  // 位置角は前=+X、左=+Yの座標系と一致する(前左は x>0, y>0)。
+  auto w = wheels();
+  assert(w[0].x_m > 0 && w[0].y_m > 0);
+  assert(w[1].x_m > 0 && w[1].y_m < 0);
+  assert(w[2].x_m < 0 && w[2].y_m > 0);
+  assert(w[3].x_m < 0 && w[3].y_m < 0);
+  // 前進: 左2輪(ID3,ID2)は負、右2輪(ID1,ID4)は正、大きさは等しい。
+  auto f = tangential({0.08f, 0, 0});
+  assert(f[2] < 0 && f[1] < 0 && f[0] > 0 && f[3] > 0);
   assert(near(std::abs(f[0]), std::abs(f[1])));
   // 旋回は4輪が同符号で等しい大きさ(接線駆動)。
-  auto y = omni.motor_rpm({0, 0, 0.32f});
+  auto y = tangential({0, 0, 0.32f});
   for (int i = 1; i < 4; i++)
     assert(y[i] * y[0] > 0 && near(std::abs(y[i]), std::abs(y[0])));
-  // 左移動は対角の輪が同符号。
-  auto l = omni.motor_rpm({0, 0.08f, 0});
-  assert(l[0] * l[1] < 0 && l[0] * l[3] > 0 && l[2] * l[1] > 0);
+  // 左移動: 前2輪(ID3,ID1)は正、後2輪(ID2,ID4)は負。
+  auto l = tangential({0, 0.08f, 0});
+  assert(l[2] > 0 && l[0] > 0 && l[1] < 0 && l[3] < 0);
   // 全IDがちょうど1度ずつ使われる。
   bool used[4] = {};
   for (auto &s : kSlots)
