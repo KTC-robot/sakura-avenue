@@ -5,7 +5,14 @@
 #pragma once
 #include "network/receiver.hpp"
 namespace sakura {
-// UDPベンチアダプター。Wi-Fi設定は分離し、app_mainでは開始しない。
+/**
+ * @brief "a.b.c.d"形式のIPv4を4バイトへ変換する。
+ * @return 変換できればtrue。
+ */
+bool parse_ipv4(const char *text, std::array<uint8_t, 4> &address);
+/**
+ * @brief lwIPのUDPソケット。DTLSのdatagramをReceiverとの間で受け渡す。
+ */
 class UdpSocket {
   int fd_ = -1;
 
@@ -27,9 +34,9 @@ public:
    */
   bool poll(Receiver &receiver, uint64_t now, bool healthy);
   /**
-   * @brief 指定先へ1 datagramを送る(状態通知用)。
+   * @brief 指定先へ1 datagramを送る。
    * @return 送信できた場合true。失敗しても制御はFAULTにしない。
    */
-  bool send_to(const char *ip, uint16_t port, const uint8_t *data, size_t size);
+  bool send_to(const Endpoint &to, const uint8_t *data, size_t size);
 };
 } // namespace sakura

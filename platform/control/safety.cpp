@@ -1,11 +1,12 @@
 #include "control/safety.hpp"
 namespace sakura {
-namespace {
-/// 連番の差がこれ以上なら「古い/巻き戻り」とみなす(32bit循環連番の半分)。
-constexpr uint32_t sequence_half_range = 0x80000000U;
-} // namespace
 void Safety::fault() {
   state = State::Fault;
+  neutral_ = false;
+}
+void Safety::new_session() {
+  if (state == State::Armed)
+    state = State::Fault;
   neutral_ = false;
 }
 void Safety::tick(uint64_t now, bool healthy) {
@@ -14,15 +15,13 @@ void Safety::tick(uint64_t now, bool healthy) {
 }
 bool Safety::accept(const Packet &p, uint64_t now, bool healthy) {
   tick(now, healthy);
-  uint32_t delta = p.sequence - seq_;
   if (!valid(p.command) || static_cast<unsigned>(p.action) > action_max ||
       (p.action != Action::Drive && !neutral(p.command)) ||
-      (have_ && (now < last_ || delta == 0 || delta >= sequence_half_range))) {
+      (have_ && now < last_)) {
     fault();
     return false;
   }
   have_ = true;
-  seq_ = p.sequence;
   last_ = now;
   if (!healthy) {
     fault();

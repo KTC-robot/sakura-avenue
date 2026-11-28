@@ -3,10 +3,11 @@
  * @brief 本番ファーム: Wi-Fi/UDP受信、安全状態、4輪オムニ制御、CAN送信を結合する。
  *
  * 起動時は必ずDISARM。駆動には、全C620のフィードバック・Wi-Fi・CAN・インターロックが
- * 健全な状態で、Piからのニュートラル DISARM → 明示ARM → DRIVE が必要。
- * 異常時はFAULTとなりゼロ電流を送る。復帰も同じ手順(DISARM→ARM)。
+ * 健全な状態で、PiとのDTLS 1.2 PSKセッション上でニュートラル DISARM → 明示ARM → DRIVE
+ * が必要。異常時はFAULTとなりゼロ電流を送る。復帰も同じ手順(DISARM→ARM)。
+ * 新しいセッションが確立したときも、そのセッション内でDISARM→ARMが必要。
  *
- * 認証・リプレイ保護は未実装(docs/network.md)。物理非常停止を必ず併用すること。
+ * 通信の認証・暗号化はDTLS(docs/network.md)。物理非常停止を必ず併用すること。
  */
 #include "control/vehicle_config.hpp"
 #include "device/twai_bus.hpp"
@@ -15,6 +16,7 @@
 #include "network/wifi_station.hpp"
 #include <Arduino.h>
 #include <optional>
+#include <stdexcept>
 #if __has_include("config.local.hpp")
 #include "config.local.hpp"
 #else
@@ -44,9 +46,9 @@ std::optional<ControlLoop> loop_;
 bool wifiStarted = false, wifiWasUp = false, wasArmed = false;
 bool configOk = false;
 int stopFrames = 0;
-uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0,
-         heartbeatCount = 0;
+uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0;
 uint32_t lastStepUs = 0;
+float speedKp = kSpeedKp, speedKi = kSpeedKi;
 
 bool interlockOk() {
   if (kInterlockGpio < 0)
@@ -66,6 +68,31 @@ void limitCurrents(CanFrame &frame) {
     frame.data[2 * i] = u >> 8;
     frame.data[2 * i + 1] = u & 255;
   }
+}
+
+/// 設定変更の監査ログと反映。反映はReceiverがDISARMかつ全項目有効と判定したときだけ。
+void onConfig(const ConfigSet &c, ConfigResult result) {
+  Serial.printf("[sakura] 設定変更 id=%lu 結果=%u",
+                static_cast<unsigned long>(c.request_id),
+                static_cast<unsigned>(result));
+  for (size_t i = 0; i < c.count; i++)
+    Serial.printf(" p%u=%g", c.entries[i].param,
+                  static_cast<double>(c.entries[i].value));
+  Serial.println();
+  if (result != ConfigResult::Applied)
+    return;
+  for (size_t i = 0; i < c.count; i++) {
+    if (c.entries[i].param == param_id(Param::SpeedKp))
+      speedKp = c.entries[i].value;
+    else if (c.entries[i].param == param_id(Param::SpeedKi))
+      speedKi = c.entries[i].value;
+  }
+  chassis->set_gains(speedKp, speedKi);
+}
+
+void sendDatagram(const Endpoint &to, const uint8_t *data, size_t size) {
+  if (udp)
+    udp->send_to(to, data, size);
 }
 
 const char *stateName(State s) {
@@ -91,7 +118,15 @@ void setup() {
   try {
     chassis.emplace(wheels(), kLimits);
     chassis->set_gains(kSpeedKp, kSpeedKi);
-    receiver.emplace(config::peer_ip, config::peer_port);
+    std::optional<std::array<uint8_t, 4>> allowed;
+    if (config::peer_ip[0] != '\0') {
+      std::array<uint8_t, 4> address;
+      if (!parse_ipv4(config::peer_ip, address))
+        throw std::invalid_argument("peer_ip");
+      allowed = address;
+    }
+    receiver.emplace(PskConfig{config::psk_identity, config::psk}, sendDatagram,
+                     onConfig, allowed);
     loop_.emplace(*receiver, *chassis, feedback);
     configOk = true;
   } catch (const std::exception &e) {
@@ -201,22 +236,21 @@ void loop() {
     }
   }
 
-  // 1秒に1回、Piへ状態を通知する(情報用。失敗しても制御には影響しない)。
+  // 1秒に1回、認証済みセッションへ状態を通知する(失敗しても制御には影響しない)。
   if (udp && now - lastHeartbeat >= kHeartbeatMs) {
     lastHeartbeat = now;
     uint8_t flags = (wifiUp ? status_wifi : 0) | (canOk ? status_can : 0) |
                     (fresh ? status_feedback : 0) |
                     (inter ? status_interlock : 0);
-    std::array<uint8_t, status_size> beat;
-    encode_status(receiver->safety.state, flags, heartbeatCount++, beat);
-    udp->send_to(config::peer_ip, config::peer_port, beat.data(), beat.size());
+    receiver->send_status(flags, now);
   }
 
   if (now - lastStatus >= kStatusMs && Serial.availableForWrite() >= 160) {
     lastStatus = now;
-    Serial.printf("[sakura] %s wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d\n",
-                  stateName(receiver->safety.state), wifiUp, canOk, fresh,
-                  inter, feedback.rpm[0], feedback.rpm[1], feedback.rpm[2],
-                  feedback.rpm[3]);
+    Serial.printf(
+        "[sakura] %s dtls=%d wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d\n",
+        stateName(receiver->safety.state), receiver->established(), wifiUp,
+        canOk, fresh, inter, feedback.rpm[0], feedback.rpm[1], feedback.rpm[2],
+        feedback.rpm[3]);
   }
 }

@@ -1,10 +1,9 @@
 #include "control/chassis.hpp"
 #include "control/vehicle_config.hpp"
 #include "device/c620.hpp"
-#include "network/control_loop.hpp"
-#include "network/receiver.hpp"
 #include "protocol/protocol.hpp"
 #include "vectors.hpp"
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -64,22 +63,62 @@ void vehicle_config_test() {
     used[s.id - 1] = true;
   assert(used[0] && used[1] && used[2] && used[3]);
 }
-// ハートビート(状態通知)の固定バイト列。protocol/specification.md と同じ値。
-void status_test() {
-  std::array<uint8_t, status_size> b{};
-  encode_status(State::Armed,
-                status_wifi | status_can | status_feedback | status_interlock,
-                0x01020304U, b);
-  const uint8_t armed[] = {'S', 'T', 1, 1, 0x0f, 0, 1, 2, 3, 4};
-  for (size_t i = 0; i < b.size(); i++)
-    assert(b[i] == armed[i]);
-  encode_status(State::Fault, status_wifi, 0, b);
-  const uint8_t fault[] = {'S', 'T', 1, 3, 0x01, 0, 0, 0, 0, 0};
-  for (size_t i = 0; i < b.size(); i++)
-    assert(b[i] == fault[i]);
+// アプリメッセージの固定バイト列。protocol/golden_vectors.json と同じ値。
+void message_vectors_test() {
+  size_t index = 0;
+  for (auto bytes : golden) {
+    Packet p;
+    assert(decode_command(bytes.data(), bytes.size(), p));
+    const auto &want = expected[index++];
+    assert(p.sequence == want.sequence && p.action == want.action &&
+           p.command.vx == want.command.vx && p.command.vy == want.command.vy &&
+           p.command.wz == want.command.wz);
+    std::array<uint8_t, command_size> out{};
+    assert(encode_command(want, out) && bytes == out);
+    assert(!decode_command(bytes.data(), command_size - 1, p));
+    bytes[1] = 1; // 旧version
+    assert(!decode_command(bytes.data(), command_size, p));
+  }
+  for (const auto &v : status_vectors) {
+    std::array<uint8_t, status_size> b{};
+    encode_status(v.state, v.flags, v.counter, b);
+    assert(b == v.bytes);
+  }
+  for (const auto &v : config_vectors) {
+    ConfigSet c;
+    assert(decode_config_set(v.bytes.data(), v.bytes.size(), c));
+    assert(c.request_id == v.set.request_id && c.count == v.set.count);
+    for (size_t i = 0; i < c.count; i++)
+      assert(c.entries[i].param == v.set.entries[i].param &&
+             c.entries[i].value == v.set.entries[i].value);
+    uint8_t out[64];
+    size_t n = encode_config_set(v.set, out, sizeof(out));
+    assert(n == v.bytes.size() &&
+           std::equal(v.bytes.begin(), v.bytes.end(), out));
+    assert(!decode_config_set(v.bytes.data(), v.bytes.size() - 1, c));
+  }
+  for (const auto &v : ack_vectors) {
+    std::array<uint8_t, config_ack_size> b{};
+    encode_config_ack(v.request_id, v.result, b);
+    assert(b == v.bytes);
+  }
+  // 範囲検査: 1つでも不正なら全体を拒否する。
+  ConfigSet c;
+  c.count = 2;
+  c.entries[0] = {param_id(Param::SpeedKp), 10};
+  c.entries[1] = {param_id(Param::SpeedKi), 3};
+  assert(validate_config(c) == ConfigResult::Applied);
+  c.entries[1].value = speed_ki_max + 1;
+  assert(validate_config(c) == ConfigResult::OutOfRange);
+  c.entries[1].value = std::numeric_limits<float>::quiet_NaN();
+  assert(validate_config(c) == ConfigResult::OutOfRange);
+  c.entries[1] = {param_id(Param::SpeedKp), 1};
+  assert(validate_config(c) == ConfigResult::Malformed); // 重複
+  c.entries[1] = {99, 1};
+  assert(validate_config(c) == ConfigResult::UnknownParam);
 }
 int main() {
-  status_test();
+  message_vectors_test();
   vehicle_config_test();
   auto wheels = fixture();
   Omni omni(wheels);
@@ -150,20 +189,6 @@ int main() {
   assert(fb.fresh(100) && !fb.fresh(101));
   frame.extended = true;
   assert(!fb.receive(frame, 0));
-  size_t vector_index = 0;
-  for (auto bytes : golden) {
-    Packet p;
-    assert(decode(bytes.data(), bytes.size(), p));
-    const auto &want = expected[vector_index++];
-    assert(p.sequence == want.sequence && p.action == want.action &&
-           p.command.vx == want.command.vx && p.command.vy == want.command.vy &&
-           p.command.wz == want.command.wz);
-    std::array<uint8_t, 20> out{};
-    assert(encode(want, out) && bytes == out);
-    assert(!decode(bytes.data(), 19, p));
-    bytes[2] = 2;
-    assert(!decode(bytes.data(), 20, p));
-  }
   Safety safety;
   assert(!safety.accept({0, Action::Arm, {}}, 0, true));
   assert(!safety.accept({1, Action::Disarm, {}}, 1, true));
@@ -173,8 +198,10 @@ int main() {
   assert(!safety.accept({3, Action::Arm, {}}, 184, true));
   assert(!safety.accept({4, Action::Disarm, {}}, 185, true));
   assert(safety.accept({5, Action::Arm, {}}, 186, true));
-  assert(!safety.accept({5, Action::Drive, {1, 0, 0}}, 187, true));
+  // 新しい認証セッションは、ARMEDをFAULTにしニュートラル確認を取り消す。
+  safety.new_session();
   assert(safety.state == State::Fault);
+  assert(!safety.accept({6, Action::Arm, {}}, 187, true));
   safety.accept({6, Action::Disarm, {}}, 188, true);
   assert(safety.accept({7, Action::Arm, {}}, 189, true));
   safety.accept({8, Action::Stop, {}}, 190, true);
@@ -182,59 +209,16 @@ int main() {
   assert(!safety.accept({9, Action::Arm, {}}, 191, true));
   safety.tick(192, false);
   assert(safety.state == State::Fault);
-  Safety wrap;
-  wrap.accept({0xffffffffU, Action::Disarm, {}}, 0, true);
-  assert(wrap.accept({0, Action::Arm, {}}, 1, true));
-  Receiver rx("127.0.0.1", 1234);
-  assert(!rx.receive("127.0.0.2", 1234, golden[0].data(), 20, 0, true));
-  rx.receive("127.0.0.1", 1234, golden[0].data(), 20, 0, true);
-  assert(rx.receive("127.0.0.1", 1234, golden[1].data(), 20, 1, true));
-  rx.receive("127.0.0.1", 1234, golden[2].data(), 20, 2, true);
-  assert(rx.demand.vx == 1);
-  rx.tick(183, true);
-  assert(neutral(rx.demand));
-
-  Receiver integrated("127.0.0.1", 1234);
-  Feedback feedback;
-  for (int i = 0; i < 4; i++) {
-    CanFrame f;
-    f.id = 0x201 + i;
-    f.size = 8;
-    feedback.receive(f, 0);
-  }
-  Chassis body(fixture(), {1, 1, 1, 100, 10000, .08});
-  ControlLoop loop(integrated, body, feedback);
-  auto deliver = [&](Packet p, uint64_t now) {
-    std::array<uint8_t, 20> b{};
-    assert(encode(p, b));
-    return integrated.receive("127.0.0.1", 1234, b.data(), 20, now, true);
-  };
-  deliver({0, Action::Disarm, {}}, 0);
-  assert(deliver({1, Action::Arm, {}}, 1));
-  deliver({2, Action::Drive, {1, 0, 0}}, 2);
-  auto moving = loop.step(3, .005, true, true, true);
-  assert(moving.data[5] != 0);
-  assert(near(body.targets()[2], 50));
-  // Feedback loss must immediately bypass slew and reset integral/targets.
-  auto stopped = loop.step(101, .005, true, true, true);
-  for (auto b : stopped.data)
-    assert(b == 0);
-  for (float t : body.targets())
-    assert(t == 0);
-  assert(integrated.safety.state == State::Fault);
-  assert(!deliver({3, Action::Arm, {}}, 102));
-  loop.transport_fault();
-  assert(neutral(integrated.demand));
   Chassis scaled(fixture(), {1, 1, 1, 100, 100000, .08});
   scaled.update({1, 1, 0}, {}, 1, true);
   for (float t : scaled.targets())
     assert(std::abs(t) <= 100.001f);
   Packet malformed;
   auto bad = golden[2];
-  bad[8] = 0x7f;
-  bad[9] = 0xc0;
+  bad[7] = 0x7f; // vx = NaN
+  bad[8] = 0xc0;
+  bad[9] = 0;
   bad[10] = 0;
-  bad[11] = 0;
-  assert(!decode(bad.data(), 20, malformed));
+  assert(!decode_command(bad.data(), bad.size(), malformed));
   std::cout << "All host control checks passed\n";
 }

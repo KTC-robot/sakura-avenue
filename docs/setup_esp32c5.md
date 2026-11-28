@@ -28,7 +28,8 @@ VS Codeでは拡張 `platformio.platformio-ide` を使用します(`pioarduino-i
 | 項目 | 内容 |
 |---|---|
 | `wifi_ssid` / `wifi_password` / `wifi_country` | 5GHz APの資格情報(パスワードは8〜63文字)と国コード |
-| `peer_ip` / `peer_port` | 許可する送信元(Pi)。`peer_port` はPiの `--source-port` と一致させる。ハートビートの返送先でもある |
+| `psk_identity` / `psk` | DTLSの事前共有鍵。`sakura-keygen` が作る `operator.key.hpp` の2行を貼る。空欄・全ゼロなら駆動しない |
+| `peer_ip` | 任意。指定するとこのIPv4以外からのdatagramを捨てる(多層防御)。空欄なら照合しない |
 | `static_ip` / `static_gateway` / `static_subnet` | ESPの固定IP。3つとも指定、空欄ならDHCP。例 `10.42.0.50` / `10.42.0.1` / `255.255.255.0` |
 | `listen_port` | ESPが待ち受けるUDPポート。Piの `--port` と一致させる |
 
@@ -40,13 +41,14 @@ Arduino-ESP32 3.3.12に含まれるESP-IDF 5.5系の新API `esp_twai.h` / `esp_t
 
 ## 本番ファームの起動
 
-`platform/main.cpp` が、Wi-Fi/UDP受信・安全状態・4輪オムニ・CAN送信を結合しています。起動時は必ずDISARMで、Piからのニュートラル DISARM → ARM → DRIVE でのみ駆動します([アーキテクチャ](architecture.md))。
+`platform/main.cpp` が、Wi-Fi/DTLS受信・安全状態・4輪オムニ・CAN送信を結合しています。起動時は必ずDISARMで、PiとのDTLSセッション上のニュートラル DISARM → ARM → DRIVE でのみ駆動します([アーキテクチャ](architecture.md)、[ネットワーク](network.md))。
 
 - 車体設定(寸法・ID配置・符号・速度上限・CANピン・インターロック)は `platform/control/vehicle_config.hpp`。
-- 設定が無効(`peer_ip` 空など)なら、駆動せずログを出して待機します。
+- 設定が無効(PSKが空など)なら、駆動せずログを出して待機します。
+- 設定変更(PIゲイン)はDISARM中だけ受け付け、`[sakura] 設定変更 id=… 結果=…` を監査ログとして出します。
 - Wi-Fiは5GHz限定STA。資格情報は永続化せず、ログに出しません。切断時はFAULT、3秒ごとに再接続を試みます。
-- 1秒に1回、状態(`STATUS`)をPiへ返します([仕様](../protocol/specification.md))。
-- シリアルログ(115200)は1秒ごとに `[sakura] <STATE> wifi= can= fb= inter= rpm=…` を出します。
+- 1秒に1回、状態(`STATUS`)を確立済みのDTLSセッションへ返します([仕様](../protocol/specification.md))。
+- シリアルログ(115200)は1秒ごとに `[sakura] <STATE> dtls= wifi= can= fb= inter= rpm=…` を出します。`dtls=1` は認証済みセッションがあることを示します。
 
 物理インターロックのGPIOは未配線(`kInterlockGpio = -1`)で、起動時に警告を出します。その場合は駆動電源の物理遮断のみに依存します。
 

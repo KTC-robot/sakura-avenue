@@ -3,6 +3,15 @@ revision = 3
 requires-python = ">=3.12"
 
 [[package]]
+name = "certifi"
+version = "2026.11.20"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/51/33/4cd27639502f010084bcef7a2036391dd637439901341ce1a530f36f6e51/certifi-2026.11.20.tar.gz", hash = "sha256:af1cb240a8133f105aa52684a3a3258339d7f2fd0bd4e2812698ff5cf5588c4e", size = 128901, upload-time = "2026-11-20T23:37:49.522Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6d/39/5eec3296860b94ac20bb8ed807725b88f6adfab3f343df592afd975f5f86/certifi-2026.11.20-py3-none-any.whl", hash = "sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f", size = 127913, upload-time = "2026-11-20T23:37:48.117Z" },
+]
+
+[[package]]
 name = "colorama"
 version = "0.4.6"
 source = { registry = "https://pypi.org/simple" }
@@ -70,6 +79,23 @@ wheels = [
 ]
 
 [[package]]
+name = "python-mbedtls"
+version = "2.10.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/13/93/6ab1d8abcf21d3f3041974130110b1af0c5803302c56131932ee8300a5ed/python-mbedtls-2.10.1.tar.gz", hash = "sha256:a1f8ac8a6e810f80d3e8d26561e787d04047c2d098e9ce21b9266174f124e00c", size = 107670, upload-time = "2024-04-27T15:30:36.352Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/cd/2a658d91cc4da70b043a69127a2411c6f23d0756a20d7d83e9786e4479b8/python_mbedtls-2.10.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:2dccf478a00762d60033bc11a202dfc5f3f1da4921cb793f6741a29c3ab34771", size = 1523855, upload-time = "2024-04-27T15:30:05.327Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/b9/1db234ec1fe656386171f9acd894662f08c3ad196df6d5c2440b6ad32a07/python_mbedtls-2.10.1-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:38fe76bcd959c4a3ae575df6d5957bbf2005b5a1119d1625bc0e3da889212b16", size = 7967136, upload-time = "2024-04-27T15:30:07.756Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/fd/888e9d0f90475ff14b03f0f5fc8ddf835078b83f1d33ba57507272ed1cc8/python_mbedtls-2.10.1-cp312-cp312-musllinux_1_1_i686.whl", hash = "sha256:c9ad78bee9e7460d8291b78451d309debd49cdf82faeee2d2a378c6947dd5477", size = 7481639, upload-time = "2024-04-27T15:30:10.201Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/50/823a19eed63dc0d7586c15c6ecdc531f8d182308668d8c38c639d4794955/python_mbedtls-2.10.1-cp312-cp312-musllinux_1_1_x86_64.whl", hash = "sha256:00af93c71fc408f4d886070b436449afa0e53ad5e5b98eb382ad91358c2c33ef", size = 7962809, upload-time = "2024-04-27T15:30:12.188Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/36/6860a73b2a85a3316f8f9728612381080386b72bf829134fe08a2ac01e71/python_mbedtls-2.10.1-cp312-cp312-win_amd64.whl", hash = "sha256:274dfe1e5712c6a8a07cf3a092a2b43967d83ff23e1534b46b0aa6b41a52ddd0", size = 1751911, upload-time = "2024-04-27T15:30:14.51Z" },
+]
+
+[[package]]
 name = "ruff"
 version = "0.15.22"
 source = { registry = "https://pypi.org/simple" }
@@ -98,6 +124,9 @@ wheels = [
 name = "sakura-avenue"
 version = "0.1.0"
 source = { editable = "." }
+dependencies = [
+    { name = "python-mbedtls" },
+]
 
 [package.optional-dependencies]
 controller = [
@@ -111,11 +140,23 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "evdev", marker = "sys_platform == 'linux' and extra == 'controller'", specifier = ">=1.9.3,<2" }]
+requires-dist = [
+    { name = "evdev", marker = "sys_platform == 'linux' and extra == 'controller'", specifier = ">=1.9.3,<2" },
+    { name = "python-mbedtls", specifier = "==2.10.1" },
+]
 provides-extras = ["controller"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.15,<0.16" },
+]
+
+[[package]]
+name = "typing-extensions"
+version = "4.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5", size = 113555, upload-time = "2026-07-02T08:40:05.92Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
 ]

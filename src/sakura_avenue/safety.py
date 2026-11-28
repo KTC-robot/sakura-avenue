@@ -1,9 +1,12 @@
-"""受信側安全状態の参照実装。FAULT復帰にはニュートラルDISARMが必要。"""
+"""受信側安全状態の参照実装。FAULT復帰にはニュートラルDISARMが必要。
+
+連番の順序・リプレイ拒否はDTLSセッション層が保証するため、ここでは扱わない。
+"""
 
 from enum import Enum, auto
 import math
 from .command import DriveCommand
-from .protocol import Action, Packet, newer, encode
+from .protocol import Action, Packet, validate
 
 
 class State(Enum):
@@ -25,12 +28,17 @@ class Safety:
         self.timeout = timeout
         self.state = State.DISARM
         self.last_time: float | None = None
-        self.sequence: int | None = None
         self.neutral = False
 
     def fault(self) -> None:
         """FAULTへ移り、ニュートラル確認を取り消す。"""
         self.state = State.FAULT
+        self.neutral = False
+
+    def new_session(self) -> None:
+        """新しい認証セッション。ARMEDならFAULTにし、ニュートラル確認を取り消す。"""
+        if self.state == State.ARMED:
+            self.state = State.FAULT
         self.neutral = False
 
     def tick(self, now: float, healthy: bool = True) -> None:
@@ -57,7 +65,7 @@ class Safety:
         """
         self.tick(now, healthy)
         try:
-            encode(packet)
+            validate(packet)
         except (ValueError, TypeError):
             self.fault()
             return False
@@ -67,10 +75,7 @@ class Safety:
         if self.last_time is not None and now < self.last_time:
             self.fault()
             return False
-        if self.sequence is not None and not newer(packet.sequence, self.sequence):
-            self.fault()
-            return False
-        self.sequence, self.last_time = packet.sequence, now
+        self.last_time = now
         neutral = packet.command == DriveCommand()
         if not healthy:
             self.fault()
