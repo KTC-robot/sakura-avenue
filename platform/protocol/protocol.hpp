@@ -76,4 +76,25 @@ void encode_tuning(const Tuning &t, std::array<uint8_t, tuning_size> &b);
  */
 void encode_tuning_reply(TuningResult result, const Tuning &current,
                          std::array<uint8_t, tuning_size> &b);
+/// テレメトリ(ESP→Pi, "SR")の長さ・magic。情報用で、安全判定には使わない。
+constexpr size_t telemetry_size = 32;
+constexpr uint8_t telemetry_magic1 = 'R';
+/// offset 3 の bit7。ブレーキ中を表す(下位ビットは State)。
+constexpr uint8_t telemetry_braking = 0x80;
+/// テレメトリのバイト位置。各4輪ぶんの int16。
+constexpr size_t offset_telemetry_counter = 4, offset_telemetry_target = 8,
+                 offset_telemetry_measured = 16, offset_telemetry_current = 24;
+/**
+ * @brief 各輪の目標RPM・実測RPM・電流指令を32バイトへ符号化する。
+ * @param braking ブレーキ中なら true(offset 3 の bit7)。
+ * @param counter 送信ごとに増える連番。
+ * @param target 目標RPM(slew後)。
+ * @param measured 実測RPM。
+ * @param current 送信した電流指令(C620生値)。
+ */
+void encode_telemetry(State state, bool braking, uint32_t counter,
+                      const std::array<int16_t, 4> &target,
+                      const std::array<int16_t, 4> &measured,
+                      const std::array<int16_t, 4> &current,
+                      std::array<uint8_t, telemetry_size> &b);
 } // namespace sakura

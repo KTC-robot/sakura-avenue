@@ -18,6 +18,9 @@
 #include "network/wifi_station.hpp"
 #include "storage/tuning_store.hpp"
 #include <Arduino.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <optional>
 #if __has_include("config.local.hpp")
 #include "config.local.hpp"
@@ -36,6 +39,7 @@ constexpr uint32_t kWifiRetryMs = 15000;
 constexpr uint32_t kCanRecoverMs = 500;
 constexpr uint32_t kStatusMs = 1000;
 constexpr uint32_t kHeartbeatMs = 1000; // ESP→Pi 状態通知の周期
+constexpr uint32_t kTelemetryMs = 10;   // ESP→Pi テレメトリの周期(駆動中のみ)
 
 TwaiBus bus;
 Feedback feedback;
@@ -52,6 +56,8 @@ int stopFrames = 0;
 uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0,
          heartbeatCount = 0;
 uint32_t lastStepUs = 0;
+uint64_t lastTelemetry = 0;
+uint32_t telemetryCount = 0;
 
 bool interlockOk() {
   if (kInterlockGpio < 0)
@@ -62,6 +68,25 @@ bool interlockOk() {
 /**
  * @brief C620電流フレームの各指令を、電流上限limitへ絞る。
  */
+/**
+ * @brief 送信した電流フレームと目標・実測RPMをPiへ送る(自動ゲイン調整用)。
+ * @note 情報用。送信失敗は無視し、制御には影響させない。
+ */
+void sendTelemetry(const CanFrame &frame) {
+  std::array<int16_t, 4> target{}, current{};
+  auto targets = chassis->targets();
+  for (int i = 0; i < 4; i++) {
+    float t = std::clamp(targets[i], -32767.0f, 32767.0f);
+    target[i] = static_cast<int16_t>(std::lround(t));
+    current[i] = static_cast<int16_t>(uint16_t(frame.data[2 * i]) << 8 |
+                                      frame.data[2 * i + 1]);
+  }
+  std::array<uint8_t, telemetry_size> b;
+  encode_telemetry(receiver->safety.state, receiver->safety.braking,
+                   telemetryCount++, target, feedback.rpm, current, b);
+  udp->send_to(config::peer_ip, config::peer_port, b.data(), b.size());
+}
+
 void limitCurrents(CanFrame &frame, int16_t limit) {
   for (int i = 0; i < 4; i++) {
     int16_t c = static_cast<int16_t>(uint16_t(frame.data[2 * i]) << 8 |
@@ -252,6 +277,10 @@ void loop() {
       if (!bus.send(out)) {
         loop_->transport_fault();
         Serial.println("[sakura] CAN送信失敗 → FAULT");
+      }
+      if (udp && now - lastTelemetry >= kTelemetryMs) {
+        lastTelemetry = now;
+        sendTelemetry(out);
       }
     }
   }

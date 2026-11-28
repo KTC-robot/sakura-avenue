@@ -228,3 +228,49 @@ def decode_tuning_reply(data: bytes) -> TuningReply:
     if magic != b"SP" or version != 1:
         raise ValueError("magic/version")
     return TuningReply(TuningResult(result), Tuning(*values))
+
+
+# テレメトリ(ESP→Pi "SR")。32バイト。駆動中のみ10msごとに届く。情報用。
+TELEMETRY_WIRE = struct.Struct("!2sBBI12h")
+TELEMETRY_BRAKING = 0x80
+
+
+@dataclass(frozen=True)
+class Telemetry:
+    """各輪の目標RPM(slew後)・実測RPM・送信した電流指令(C620生値)。"""
+
+    state: DeviceState
+    braking: bool
+    counter: int
+    target: tuple[int, int, int, int]
+    measured: tuple[int, int, int, int]
+    current: tuple[int, int, int, int]
+
+
+def encode_telemetry(t: Telemetry) -> bytes:
+    """テレメトリを32バイトへ符号化する(テスト・疑似受信側用)。"""
+    flags = int(DeviceState(t.state)) | (TELEMETRY_BRAKING if t.braking else 0)
+    return TELEMETRY_WIRE.pack(
+        b"SR", 1, flags, t.counter, *t.target, *t.measured, *t.current
+    )
+
+
+def decode_telemetry(data: bytes) -> Telemetry:
+    """受信bytesをテレメトリへ変換する。
+
+    Raises:
+        ValueError: 長さ・magic・version・stateが仕様外の場合。
+    """
+    if len(data) != TELEMETRY_WIRE.size:
+        raise ValueError("length")
+    magic, version, flags, counter, *values = TELEMETRY_WIRE.unpack(data)
+    if magic != b"SR" or version != 1 or flags & 0x7C:
+        raise ValueError("magic/version")
+    return Telemetry(
+        DeviceState(flags & 0x03),
+        bool(flags & TELEMETRY_BRAKING),
+        counter,
+        tuple(values[0:4]),
+        tuple(values[4:8]),
+        tuple(values[8:12]),
+    )

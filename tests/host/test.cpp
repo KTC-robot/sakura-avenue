@@ -78,6 +78,21 @@ void status_test() {
   for (size_t i = 0; i < b.size(); i++)
     assert(b[i] == fault[i]);
 }
+// テレメトリの固定バイト列。protocol/specification.md と tests/test_telemetry.py
+// と同じ値。
+void telemetry_test() {
+  std::array<uint8_t, telemetry_size> b{};
+  encode_telemetry(State::Armed, false, 0x01020304U, {100, -100, 0, 7326},
+                   {90, -95, 1, -1}, {500, -500, 0, -3000}, b);
+  const uint8_t armed[] = {'S',  'R',  1,    1,    1,    2,    3,    4,
+                           0x00, 0x64, 0xff, 0x9c, 0x00, 0x00, 0x1c, 0x9e,
+                           0x00, 0x5a, 0xff, 0xa1, 0x00, 0x01, 0xff, 0xff,
+                           0x01, 0xf4, 0xfe, 0x0c, 0x00, 0x00, 0xf4, 0x48};
+  for (size_t i = 0; i < b.size(); i++)
+    assert(b[i] == armed[i]);
+  encode_telemetry(State::Disarm, true, 7, {}, {}, {}, b);
+  assert(b[3] == telemetry_braking && b[7] == 7 && b[8] == 0);
+}
 // 調整値の範囲・速度上限への変換・可変電流上限のanti-windup。
 void tuning_test() {
   using namespace sakura::vehicle;
@@ -333,6 +348,7 @@ void brake_test() {
 }
 int main() {
   status_test();
+  telemetry_test();
   vehicle_config_test();
   tuning_test();
   tuning_protocol_test();

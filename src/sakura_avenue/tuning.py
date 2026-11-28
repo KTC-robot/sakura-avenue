@@ -83,10 +83,20 @@ class TuningSync:
     強制停止してDISARMになったときに送られる。
     """
 
-    def __init__(self, path: Path):
-        """ファイルを読み込む。起動時に不正なら例外(OSError/ValueError)。"""
+    def __init__(self, path: Path | None, initial: Tuning | None = None):
+        """ファイルを読み込む。起動時に不正なら例外(OSError/ValueError)。
+
+        path=Noneならファイルを監視せず、initialから始めて request() で変える
+        (自動ゲイン調整用)。
+        """
         self.path = path
-        self.desired = load(path)
+        if path is not None:
+            self.desired = load(path)
+        elif initial is not None:
+            check(initial)
+            self.desired = initial
+        else:
+            raise ValueError("path か initial が必要です")
         self.confirmed: Tuning | None = None
         self._mtime = self._stat()
         self._last_check = float("-inf")
@@ -108,7 +118,22 @@ class TuningSync:
             self._sending_since = None
         self._counter = counter
 
+    def request(self, tuning: Tuning) -> None:
+        """送る値を変える。反映が確認されるまで pending になる。
+
+        Raises:
+            ValueError: 範囲外の場合。
+        """
+        check(tuning)
+        if tuning == self.desired:
+            return
+        self.desired = tuning
+        self._sending_since = None
+        self._warned = False
+
     def _stat(self) -> int | None:
+        if self.path is None:
+            return None
         try:
             return os.stat(self.path).st_mtime_ns
         except OSError:
@@ -126,7 +151,7 @@ class TuningSync:
 
         壊れた・範囲外のファイルは警告し、直前の値を保つ(編集途中の保存に備える)。
         """
-        if now - self._last_check < WATCH_S:
+        if self.path is None or now - self._last_check < WATCH_S:
             return False
         self._last_check = now
         mtime = self._stat()
@@ -179,6 +204,11 @@ class TuningSync:
                 log.error("受信側が調整値を範囲外として拒否しました")
         else:
             log.debug("受信側がDISARMでないため調整値は保留されました")
+
+
+def dump(tuning: Tuning) -> str:
+    """調整値をTOML(load で読める形)へ書き出す。float32の値をそのまま残す。"""
+    return "".join(f"{name} = {getattr(tuning, name)!r}\n" for name in RANGES)
 
 
 def _format(t: Tuning) -> str:

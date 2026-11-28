@@ -65,29 +65,12 @@ uv run sakura-pilot --host 10.42.0.50 --port 50000 --source-port 50001
 スティック全開の速度は、`platform/control/vehicle_config.hpp` の `kSpeedFraction`(最高速に対する割合、現在0.8)で決まります。最高回転数は `kOutputRatedRpm`(M3508 P19の定格482RPM×減速比19)で、全開は約7300RPM(車輪周速約2m/s)です。**初めての接地走行は `kSpeedFraction` を小さくして始めてください。**
 4. PSボタンまたはCtrl-Cで停止します(DISARMを送って終了)。
 
-### 強制停止と復旧
+### 強制停止とゲイン調整
 
-- **○ボタン**: 強制停止です。DISARMへ移り、全輪をブレーキで止めます。止まる(全輪100RPM未満)か1秒たつとゼロ電流になります。停止中はスティックを動かしても走りません。
-- **OPTIONSボタン**: 復旧です。スティックをニュートラルに戻すと、約1秒後に再びARMします。○を押している間は受け付けません。
+- **○ボタン**で強制停止(DISARMと全輪ブレーキ)、**OPTIONSボタン**で復旧します。○はソフトウェアの停止で、物理非常停止の代わりにはなりません。
+- `--gains gains.toml`(`gains.example.toml` をコピー)を付けると、Piからゲイン・電流上限などを変えられます。反映はDISARM中だけで、ESPに保存されます。
 
-○はソフトウェアの停止です。物理非常停止の代わりにはなりません。
-
-### ゲインなどの調整(`--gains`)
-
-```bash
-cp gains.example.toml gains.toml   # gains.toml はgit管理外
-uv run sakura-pilot --host 10.42.0.50 --port 50000 --source-port 50001 --gains gains.toml
-```
-
-`kp`、`ki`、`max_current`、`speed_fraction`、`slew_rpm_s` を変更できます(範囲は `gains.example.toml`)。
-
-- 起動時に送り、ESPが反映を返すまでARMしません。
-- 実行中に `gains.toml` を保存すると読み直します。走行中は `調整値は保留中です` と出て、走行は旧い値のままです。○で停止すると送られ、`調整値を反映しました` が出たらOPTIONSで復旧します。
-- 範囲外・書式不正のファイルは警告して無視し、直前の値を使います。
-- ESPは反映した値をNVSに保存し、再起動後も使います(シリアルに `保存済み調整値` と出ます)。
-- `調整値の応答がありません` が出続けるときは、ESPのファームが古い可能性があります。
-
-`max_current` は既定の2倍(3000)まで上げられます。上げるときは車輪を浮かせて確認してください。
+手順・調整値の範囲・ログの意味は [強制停止とゲイン調整](stop_and_tuning.md) を参照してください。
 
 Piのログに `STATUS=ARMED モータOK` が1秒ごとに出れば、通信とモーターは健全です。`--no-arm` を付けるとDISARMのみで、ARM/DRIVEは送りません。
 

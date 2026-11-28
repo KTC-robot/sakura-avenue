@@ -4,9 +4,11 @@ import socket
 from .protocol import (
     Packet,
     Status,
+    Telemetry,
     Tuning,
     TuningReply,
     decode_status,
+    decode_telemetry,
     decode_tuning_reply,
     encode,
     encode_tuning,
@@ -24,6 +26,7 @@ class UdpTransport:
             raise ValueError("source port")
         self.destination = (host, port)
         self._replies: list[TuningReply] = []
+        self._telemetry: list[Telemetry] = []
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.socket.bind(("0.0.0.0", source_port))
@@ -43,10 +46,11 @@ class UdpTransport:
     def poll_status(self) -> list[Status]:
         """受信側からのハートビートを取り出す。送信先以外・不正なパケットは捨てる。
 
-        調整応答("SP")は take_replies() 用に保持する。
+        調整応答("SP")は take_replies()、テレメトリ("SR")は take_telemetry() 用に
+        保持する。テレメトリは10msごとに届くので、1回に多めに読む。
         """
         statuses = []
-        for _ in range(16):
+        for _ in range(64):
             try:
                 data, source = self.socket.recvfrom(64)
             except (BlockingIOError, InterruptedError):
@@ -56,6 +60,8 @@ class UdpTransport:
             try:
                 if data[:2] == b"SP":
                     self._replies.append(decode_tuning_reply(data))
+                elif data[:2] == b"SR":
+                    self._telemetry.append(decode_telemetry(data))
                 else:
                     statuses.append(decode_status(data))
             except ValueError:
@@ -66,6 +72,11 @@ class UdpTransport:
         """poll_status() までに届いた調整応答を取り出す。"""
         replies, self._replies = self._replies, []
         return replies
+
+    def take_telemetry(self) -> list[Telemetry]:
+        """poll_status() までに届いたテレメトリを取り出す。"""
+        telemetry, self._telemetry = self._telemetry, []
+        return telemetry
 
     def close(self) -> None:
         """ソケットを解放する。"""
