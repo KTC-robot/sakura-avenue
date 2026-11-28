@@ -13,6 +13,7 @@ class Action(IntEnum):
     ARM = 1
     DRIVE = 2
     STOP = 3
+    BRAKE = 4  # 強制停止。受信側はDISARMへ移り、ARMEDからなら全輪をブレーキする。
 
 
 WIRE = struct.Struct("!2sBBIfff")
@@ -139,3 +140,91 @@ def decode_status(data: bytes) -> Status:
     if magic != b"ST" or version != 1 or reserved != 0:
         raise ValueError("magic/version")
     return Status(DeviceState(state), flags, counter)
+
+
+# 調整要求(Pi→ESP "SG")と調整応答(ESP→Pi "SP")。どちらも24バイト。
+TUNING_WIRE = struct.Struct("!2sBB5f")
+
+
+@dataclass(frozen=True)
+class Tuning:
+    """受信側の調整値。並びは通信の順と同じ。範囲はtuning.pyで検査する。"""
+
+    kp: float
+    ki: float
+    max_current: float
+    speed_fraction: float
+    slew_rpm_s: float
+
+    def values(self) -> tuple[float, float, float, float, float]:
+        """通信の順で値を返す。"""
+        return (
+            self.kp,
+            self.ki,
+            self.max_current,
+            self.speed_fraction,
+            self.slew_rpm_s,
+        )
+
+
+class TuningResult(IntEnum):
+    """調整応答の結果。"""
+
+    APPLIED = 0
+    NOT_DISARMED = 1
+    OUT_OF_RANGE = 2
+
+
+@dataclass(frozen=True)
+class TuningReply:
+    """受信側からの調整応答。tuningは応答時点で受信側が使っている値。"""
+
+    result: TuningResult
+    tuning: Tuning
+
+
+def encode_tuning(tuning: Tuning) -> bytes:
+    """調整要求を24バイトへ符号化する。
+
+    Raises:
+        ValueError: 値がfloat32で表せない場合。
+    """
+    try:
+        return TUNING_WIRE.pack(b"SG", 1, 0, *tuning.values())
+    except (struct.error, OverflowError) as e:
+        raise ValueError("tuning value") from e
+
+
+def decode_tuning(data: bytes) -> Tuning:
+    """調整要求を復号する(テスト・疑似受信側用)。
+
+    Raises:
+        ValueError: 長さ・magic・version・予約が仕様外の場合。
+    """
+    if len(data) != TUNING_WIRE.size:
+        raise ValueError("length")
+    magic, version, reserved, *values = TUNING_WIRE.unpack(data)
+    if magic != b"SG" or version != 1 or reserved != 0:
+        raise ValueError("magic/version")
+    return Tuning(*values)
+
+
+def encode_tuning_reply(reply: TuningReply) -> bytes:
+    """調整応答を24バイトへ符号化する(テスト・疑似受信側用)。"""
+    return TUNING_WIRE.pack(
+        b"SP", 1, TuningResult(reply.result), *reply.tuning.values()
+    )
+
+
+def decode_tuning_reply(data: bytes) -> TuningReply:
+    """調整応答を復号する。
+
+    Raises:
+        ValueError: 長さ・magic・version・resultが仕様外の場合。
+    """
+    if len(data) != TUNING_WIRE.size:
+        raise ValueError("length")
+    magic, version, result, *values = TUNING_WIRE.unpack(data)
+    if magic != b"SP" or version != 1:
+        raise ValueError("magic/version")
+    return TuningReply(TuningResult(result), Tuning(*values))

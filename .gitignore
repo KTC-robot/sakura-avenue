@@ -8,6 +8,7 @@ __pycache__/
 *.egg-info/
 config.local.*
 secrets.*
+gains.toml
 build/
 firmware/
 

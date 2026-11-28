@@ -27,11 +27,14 @@ class Safety:
         self.last_time: float | None = None
         self.sequence: int | None = None
         self.neutral = False
+        # ARMEDからBRAKEを受けてブレーキ中か。電流と解除条件はC++側で扱う。
+        self.braking = False
 
     def fault(self) -> None:
-        """FAULTへ移り、ニュートラル確認を取り消す。"""
+        """FAULTへ移り、ニュートラル確認とブレーキを取り消す。"""
         self.state = State.FAULT
         self.neutral = False
+        self.braking = False
 
     def tick(self, now: float, healthy: bool = True) -> None:
         """受信期限と健全性を監視する。nowは単調時計[s]。"""
@@ -79,10 +82,17 @@ class Safety:
             self.state, self.neutral = State.DISARM, neutral
         elif packet.action == Action.STOP:
             self.state, self.neutral = State.STOP, False
+        elif packet.action == Action.BRAKE:
+            # FAULTはBRAKEでは解除しない。ARMEDから入ったときだけブレーキする。
+            if self.state != State.FAULT:
+                if self.state == State.ARMED:
+                    self.braking = True
+                self.state, self.neutral = State.DISARM, False
         elif packet.action == Action.ARM:
             if self.state == State.DISARM and self.neutral and neutral:
                 self.state = State.ARMED
                 self.neutral = False
+                self.braking = False
         elif self.state != State.ARMED:
             self.neutral = False
         return self.state == State.ARMED

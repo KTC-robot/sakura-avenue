@@ -3,8 +3,8 @@
 #include <cmath>
 #include <stdexcept>
 namespace sakura {
-Chassis::Chassis(std::array<WheelConfig, 4> wheels, Limits limits)
-    : omni_(wheels), limits_(limits) {
+namespace {
+void validate(const Limits &limits) {
   for (float v : {limits.vx, limits.vy, limits.wz, limits.max_motor_rpm,
                   limits.slew_rpm_s})
     if (!std::isfinite(v) || v <= 0)
@@ -13,9 +13,46 @@ Chassis::Chassis(std::array<WheelConfig, 4> wheels, Limits limits)
       limits.deadzone >= 1)
     throw std::invalid_argument("deadzone");
 }
+} // namespace
+Chassis::Chassis(std::array<WheelConfig, 4> wheels, Limits limits)
+    : omni_(wheels), limits_(limits) {
+  validate(limits);
+}
 void Chassis::set_gains(float kp, float ki) {
   for (auto &p : pi_)
     p.setGains(kp, ki);
+}
+void Chassis::set_current_limit(float limit) {
+  for (auto &p : pi_)
+    p.setCurrentLimit(limit);
+}
+void Chassis::set_limits(Limits limits) {
+  validate(limits);
+  limits_ = limits;
+  target_.fill(0);
+}
+void Chassis::set_brake(float kp, float ki, float current_limit) {
+  for (auto &p : brake_pi_) {
+    p.setGains(kp, ki);
+    p.setCurrentLimit(current_limit);
+  }
+}
+void Chassis::begin_brake() {
+  // 通常PIの積分も消す。ブレーキ中にARMしても走行時の積分が残らないように。
+  reset();
+  for (auto &p : brake_pi_)
+    p.reset();
+}
+std::array<int16_t, 4> Chassis::brake(Four measured, float dt) {
+  std::array<int16_t, 4> currents{};
+  if (!std::isfinite(dt) || dt <= 0)
+    return currents;
+  for (float v : measured)
+    if (!std::isfinite(v))
+      return currents;
+  for (int i = 0; i < 4; i++)
+    currents[i] = brake_pi_[i].update(0, measured[i], dt).currentCommand;
+  return currents;
 }
 void Chassis::reset() {
   target_.fill(0);

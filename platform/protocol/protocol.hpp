@@ -4,6 +4,7 @@
  */
 #pragma once
 #include "control/safety.hpp"
+#include "control/tuning.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -40,4 +41,39 @@ constexpr uint8_t status_wifi = 1, status_can = 2, status_feedback = 4,
  */
 void encode_status(State state, uint8_t flags, uint32_t counter,
                    std::array<uint8_t, status_size> &b);
+/// 調整要求(Pi→ESP, "SG")と調整応答(ESP→Pi, "SP")の長さ。
+constexpr size_t tuning_size = 24;
+constexpr uint8_t tuning_magic1 = 'G', tuning_reply_magic1 = 'P';
+/// 調整パケットのバイト位置。offset 3は要求では予約(0)、応答では結果。
+constexpr size_t offset_tuning_result = 3, offset_tuning_values = 4;
+/// 受信バッファの長さ。最長パケットより1バイト長くし、長すぎる入力を検出する。
+constexpr size_t max_packet_size =
+    (packet_size > tuning_size ? packet_size : tuning_size) + 1;
+/**
+ * @brief 調整応答の結果。
+ */
+enum class TuningResult : uint8_t {
+  Applied = 0,     ///< 適用・保存した。
+  NotDisarmed = 1, ///< DISARMでない(またはブレーキ中)ため拒否した。
+  OutOfRange = 2,  ///< 許容範囲外のため拒否した。
+};
+/**
+ * @brief 先頭2バイトが調整要求("SG")ならtrue。長さ・内容は検査しない。
+ */
+bool is_tuning(const uint8_t *b, size_t n);
+/**
+ * @brief 調整要求を形式だけ検証して取り出す。範囲は valid_tuning で別に検査する。
+ * @return 長さ・magic・version・予約が正しければtrue。
+ */
+bool decode_tuning(const uint8_t *b, size_t n, Tuning &t);
+/**
+ * @brief 調整要求を符号化する(テスト用)。
+ */
+void encode_tuning(const Tuning &t, std::array<uint8_t, tuning_size> &b);
+/**
+ * @brief 調整応答を符号化する。
+ * @param current 応答時点で使っている調整値。
+ */
+void encode_tuning_reply(TuningResult result, const Tuning &current,
+                         std::array<uint8_t, tuning_size> &b);
 } // namespace sakura

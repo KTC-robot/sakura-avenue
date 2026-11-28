@@ -56,4 +56,47 @@ void encode_status(State state, uint8_t flags, uint32_t counter,
   b[offset_status_reserved] = 0;
   write32(b.data() + offset_status_counter, counter);
 }
+namespace {
+float *tuning_values(Tuning &t, size_t i) {
+  float *values[] = {&t.kp, &t.ki, &t.max_current, &t.speed_fraction,
+                     &t.slew_rpm_s};
+  static_assert(sizeof(values) / sizeof(values[0]) == tuning_value_count,
+                "tuning value count");
+  return values[i];
+}
+void encode_tuning_packet(uint8_t magic1, uint8_t byte3, const Tuning &t,
+                          std::array<uint8_t, tuning_size> &b) {
+  b[0] = packet_magic0;
+  b[1] = magic1;
+  b[2] = protocol_version;
+  b[offset_tuning_result] = byte3;
+  Tuning copy = t;
+  for (size_t i = 0; i < tuning_value_count; i++) {
+    uint32_t bits;
+    std::memcpy(&bits, tuning_values(copy, i), value_size);
+    write32(b.data() + offset_tuning_values + value_size * i, bits);
+  }
+}
+} // namespace
+bool is_tuning(const uint8_t *b, size_t n) {
+  return n >= 2 && b[0] == packet_magic0 && b[1] == tuning_magic1;
+}
+bool decode_tuning(const uint8_t *b, size_t n, Tuning &t) {
+  if (n != tuning_size || !is_tuning(b, n) || b[2] != protocol_version ||
+      b[offset_tuning_result] != 0)
+    return false;
+  for (size_t i = 0; i < tuning_value_count; i++) {
+    uint32_t bits = read32(b + offset_tuning_values + value_size * i);
+    std::memcpy(tuning_values(t, i), &bits, value_size);
+  }
+  return true;
+}
+void encode_tuning(const Tuning &t, std::array<uint8_t, tuning_size> &b) {
+  encode_tuning_packet(tuning_magic1, 0, t, b);
+}
+void encode_tuning_reply(TuningResult result, const Tuning &current,
+                         std::array<uint8_t, tuning_size> &b) {
+  encode_tuning_packet(tuning_reply_magic1, static_cast<uint8_t>(result),
+                       current, b);
+}
 } // namespace sakura

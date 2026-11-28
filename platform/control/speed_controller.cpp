@@ -19,10 +19,8 @@ SpeedControllerResult SpeedController::update(float targetRpm, float actualRpm,
   const float integralCandidate = std::clamp(
       integral_ + error * dt, -PID_INTEGRAL_LIMIT, PID_INTEGRAL_LIMIT);
   const float outputCandidate = kp_ * error + ki_ * integralCandidate;
-  const bool saturatedHigh =
-      outputCandidate >= static_cast<float>(MAX_CURRENT_COMMAND);
-  const bool saturatedLow =
-      outputCandidate <= -static_cast<float>(MAX_CURRENT_COMMAND);
+  const bool saturatedHigh = outputCandidate >= limit_;
+  const bool saturatedLow = outputCandidate <= -limit_;
   // 出力上限へ張り付いている間は、飽和を悪化させる向きの積分を止める。
   // 飽和から戻す向きの誤差は許可し、復帰を妨げない。
   const bool allowIntegral = (!saturatedHigh && !saturatedLow) ||
@@ -35,9 +33,7 @@ SpeedControllerResult SpeedController::update(float targetRpm, float actualRpm,
 
   const float output = kp_ * error + ki_ * integral_;
   // 最後にC620へ渡せる電流指令範囲へ制限する。
-  const float limitedOutput =
-      std::clamp(output, -static_cast<float>(MAX_CURRENT_COMMAND),
-                 static_cast<float>(MAX_CURRENT_COMMAND));
+  const float limitedOutput = std::clamp(output, -limit_, limit_);
 
   return {static_cast<int16_t>(std::lround(limitedOutput)), error, integral_,
           output};
@@ -48,4 +44,10 @@ void SpeedController::reset() { integral_ = 0.0f; }
 void SpeedController::setGains(float kp, float ki) {
   kp_ = kp;
   ki_ = ki;
+}
+
+void SpeedController::setCurrentLimit(float limit) {
+  const float maxLimit = static_cast<float>(MAX_CURRENT_COMMAND);
+  limit_ = std::isfinite(limit) && limit > 0.0f ? std::min(limit, maxLimit)
+                                                : maxLimit;
 }
