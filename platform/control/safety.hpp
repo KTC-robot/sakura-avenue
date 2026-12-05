@@ -42,6 +42,10 @@ public:
   /// ブレーキを始めた時刻[ms]。
   uint64_t brake_since = 0;
   /**
+   * @brief 最後に指令を受理した時刻[ms]を返す。未受理なら0。
+   */
+  uint64_t last_accepted() const { return last_; }
+  /**
    * @brief FAULTへ移り、ニュートラル確認とブレーキを破棄する。
    */
   void fault();

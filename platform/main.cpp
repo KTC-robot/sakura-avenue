@@ -58,6 +58,8 @@ uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0,
 uint32_t lastStepUs = 0;
 uint64_t lastTelemetry = 0;
 uint32_t telemetryCount = 0;
+uint32_t maxGapMs = 0; ///< 直近の状態表示以降の、指令の最大受信間隔[ms]。
+State loggedState = State::Disarm;
 
 bool interlockOk() {
   if (kInterlockGpio < 0)
@@ -245,8 +247,11 @@ void loop() {
     Serial.println("[sakura] 過速度 → FAULT");
   }
 
+  uint64_t accepted = receiver->safety.last_accepted();
   if (udp && !udp->poll(*receiver, now, healthy))
     loop_->transport_fault();
+  if (accepted != 0 && receiver->safety.last_accepted() != accepted)
+    maxGapMs = std::max<uint32_t>(maxGapMs, now - accepted);
 
   // CAN異常はDISARM中のみ自動復旧を試みる。ARMには再びPiの明示操作が必要。
   if (receiver->safety.state != State::Armed && !receiver->safety.braking &&
@@ -285,6 +290,16 @@ void loop() {
     }
   }
 
+  // FAULTに入った原因の切り分け用。全て正常でcmd_ageが受信期限以内なら、
+  // 連番の重複・逆順か不正なパケット。
+  State state = receiver->safety.state;
+  if (state == State::Fault && loggedState != State::Fault)
+    Serial.printf(
+        "[sakura] FAULT: wifi=%d can=%d fb=%d inter=%d cmd_age=%lums\n", wifiUp,
+        canOk, fresh, inter,
+        accepted ? static_cast<unsigned long>(now - accepted) : 0UL);
+  loggedState = state;
+
   // 調整要求はCAN送信の後に処理する(NVS書き込みで止まる前にゼロ電流を送る)。
   if (udp)
     handleTuning();
@@ -302,11 +317,14 @@ void loop() {
     udp->send_to(config::peer_ip, config::peer_port, beat.data(), beat.size());
   }
 
-  if (now - lastStatus >= kStatusMs && Serial.availableForWrite() >= 160) {
+  if (now - lastStatus >= kStatusMs && Serial.availableForWrite() >= 180) {
     lastStatus = now;
-    Serial.printf("[sakura] %s wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d\n",
+    Serial.printf("[sakura] %s wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d "
+                  "gap_max=%lums rssi=%d\n",
                   stateName(receiver->safety.state), wifiUp, canOk, fresh,
                   inter, feedback.rpm[0], feedback.rpm[1], feedback.rpm[2],
-                  feedback.rpm[3]);
+                  feedback.rpm[3], static_cast<unsigned long>(maxGapMs),
+                  wifiUp ? static_cast<int>(WiFi.RSSI()) : 0);
+    maxGapMs = 0;
   }
 }

@@ -1,5 +1,7 @@
 """入力処理から独立したUDP送信アダプター。Wi-Fi接続はOSが管理する。"""
 
+import errno
+import logging
 import socket
 from .protocol import (
     Packet,
@@ -12,6 +14,19 @@ from .protocol import (
     decode_tuning_reply,
     encode,
     encode_tuning,
+)
+
+log = logging.getLogger(__name__)
+# 時間がたてば直る送信失敗。その1パケットを捨てて周期送信を続ける。
+TRANSIENT_ERRORS = frozenset(
+    {
+        errno.EAGAIN,
+        errno.ENOBUFS,
+        errno.ENETDOWN,
+        errno.ENETUNREACH,
+        errno.EHOSTDOWN,
+        errno.EHOSTUNREACH,
+    }
 )
 
 
@@ -27,6 +42,7 @@ class UdpTransport:
         self.destination = (host, port)
         self._replies: list[TuningReply] = []
         self._telemetry: list[Telemetry] = []
+        self._send_failing = False
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.socket.bind(("0.0.0.0", source_port))
@@ -37,11 +53,28 @@ class UdpTransport:
 
     def send(self, packet: Packet) -> None:
         """パケットを符号化して送信する。到達は保証しない。"""
-        self.socket.sendto(encode(packet), self.destination)
+        self._sendto(encode(packet))
 
     def send_tuning(self, tuning: Tuning) -> None:
         """調整要求を送信する。到達は保証しないので、応答を見て再送する。"""
-        self.socket.sendto(encode_tuning(tuning), self.destination)
+        self._sendto(encode_tuning(tuning))
+
+    def _sendto(self, data: bytes) -> None:
+        """1 datagramを送る。一時的な失敗は捨てる(受信側は期限で停止する)。
+
+        Raises:
+            OSError: 一時的でない失敗(宛先の設定誤りなど)。
+        """
+        try:
+            self.socket.sendto(data, self.destination)
+        except OSError as e:
+            if e.errno not in TRANSIENT_ERRORS:
+                raise
+            if not self._send_failing:
+                log.warning("UDP送信に失敗: %s", e)
+            self._send_failing = True
+        else:
+            self._send_failing = False
 
     def poll_status(self) -> list[Status]:
         """受信側からのハートビートを取り出す。送信先以外・不正なパケットは捨てる。
