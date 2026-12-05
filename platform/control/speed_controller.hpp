@@ -47,8 +47,15 @@ public:
    */
   void setGains(float kp, float ki);
 
+  /**
+   * @brief 電流指令の上限(±)を変更する。anti-windupもこの上限で判定する。
+   * @param limit 上限[C620生値]。0より大きく MAX_CURRENT_COMMAND 以下に丸める。
+   */
+  void setCurrentLimit(float limit);
+
 private:
-  float kp_ = SPEED_KP;   ///< 比例ゲイン。
-  float ki_ = SPEED_KI;   ///< 積分ゲイン。
+  float kp_ = SPEED_KP;                                   ///< 比例ゲイン。
+  float ki_ = SPEED_KI;                                   ///< 積分ゲイン。
+  float limit_ = static_cast<float>(MAX_CURRENT_COMMAND); ///< 電流指令の上限。
   float integral_ = 0.0f; ///< 定常偏差を補うために保持する誤差の時間積分値。
 };

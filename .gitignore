@@ -8,8 +8,11 @@ __pycache__/
 *.egg-info/
 config.local.*
 secrets.*
+gains.toml
 build/
 firmware/
 
 # OS metadata
 .DS_Store
+gains.best.toml
+autotune_log.csv

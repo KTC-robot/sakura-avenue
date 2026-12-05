@@ -61,7 +61,7 @@ pio run -e esp32c5_omni_bench
 
 ## 通信と安全
 
-v1は20バイトのUDPパケット。正規化した `vx/vy/wz`、バージョン、シーケンス、DISARM/ARM/DRIVE/STOPを持ちます。車体は+X前、+Y左、+Z反時計回り。正規化指令からSI速度への換算上限は実機設定が必要です。[仕様](protocol/specification.md)を両言語の基準とします。
+v1は20バイトのUDPパケット。正規化した `vx/vy/wz`、バージョン、シーケンス、DISARM/ARM/DRIVE/STOP/BRAKEを持ちます。コントローラーの○で強制停止(全輪ブレーキ)、OPTIONSで復旧し、`--gains` でPiからゲインなどの調整値を変更できます([強制停止とゲイン調整](docs/stop_and_tuning.md))。`sakura-autotune` は走らせながら kp/ki を自動で探すTUIです([自動ゲイン調整](docs/autotune.md))。車体は+X前、+Y左、+Z反時計回り。正規化指令からSI速度への換算上限は実機設定が必要です。[仕様](protocol/specification.md)を両言語の基準とします。
 
 50Hz、指令タイムアウト180ms、CANフィードバック100msは初期検証値です。通信・Wi-Fi・CAN・フィードバック・インターロック異常時はFAULTにして、目標RPMとPI積分をリセットしゼロ電流フレームを生成します。復帰にはニュートラルDISARM、その後の明示ARMが必要です。送信失敗時にはゼロ電流の到達も保証できません。独立した駆動電源遮断が必要です。
 

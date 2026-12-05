@@ -5,15 +5,22 @@
  * 起動時は必ずDISARM。駆動には、全C620のフィードバック・Wi-Fi・CAN・インターロックが
  * 健全な状態で、Piからのニュートラル DISARM → 明示ARM → DRIVE が必要。
  * 異常時はFAULTとなりゼロ電流を送る。復帰も同じ手順(DISARM→ARM)。
+ * ARMED中にBRAKE(強制停止)を受けるとDISARMへ移り、全輪をブレーキしてから
+ * ゼロ電流にする。調整値(SG)はDISARM中だけ受理し、NVSへ保存する。
  *
  * 認証・リプレイ保護は未実装(docs/network.md)。物理非常停止を必ず併用すること。
  */
+#include "control/tuning.hpp"
 #include "control/vehicle_config.hpp"
 #include "device/twai_bus.hpp"
 #include "network/control_loop.hpp"
 #include "network/udp_socket.hpp"
 #include "network/wifi_station.hpp"
+#include "storage/tuning_store.hpp"
 #include <Arduino.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <optional>
 #if __has_include("config.local.hpp")
 #include "config.local.hpp"
@@ -32,6 +39,7 @@ constexpr uint32_t kWifiRetryMs = 15000;
 constexpr uint32_t kCanRecoverMs = 500;
 constexpr uint32_t kStatusMs = 1000;
 constexpr uint32_t kHeartbeatMs = 1000; // ESP→Pi 状態通知の周期
+constexpr uint32_t kTelemetryMs = 10;   // ESP→Pi テレメトリの周期(駆動中のみ)
 
 TwaiBus bus;
 Feedback feedback;
@@ -41,12 +49,17 @@ std::optional<Receiver> receiver;
 std::optional<Chassis> chassis;
 std::optional<ControlLoop> loop_;
 
-bool wifiStarted = false, wifiWasUp = false, wasArmed = false;
+bool wifiStarted = false, wifiWasUp = false, wasActive = false;
 bool configOk = false;
+Tuning tuning = default_tuning(); ///< 現在使っている調整値。
 int stopFrames = 0;
 uint32_t lastWifiTry = 0, lastRecover = 0, lastStatus = 0, lastHeartbeat = 0,
          heartbeatCount = 0;
 uint32_t lastStepUs = 0;
+uint64_t lastTelemetry = 0;
+uint32_t telemetryCount = 0;
+uint32_t maxGapMs = 0; ///< 直近の状態表示以降の、指令の最大受信間隔[ms]。
+State loggedState = State::Disarm;
 
 bool interlockOk() {
   if (kInterlockGpio < 0)
@@ -55,13 +68,32 @@ bool interlockOk() {
 }
 
 /**
- * @brief C620電流フレームの各指令を、車体の電流上限kMaxCurrentへ絞る。
+ * @brief C620電流フレームの各指令を、電流上限limitへ絞る。
  */
-void limitCurrents(CanFrame &frame) {
+/**
+ * @brief 送信した電流フレームと目標・実測RPMをPiへ送る(自動ゲイン調整用)。
+ * @note 情報用。送信失敗は無視し、制御には影響させない。
+ */
+void sendTelemetry(const CanFrame &frame) {
+  std::array<int16_t, 4> target{}, current{};
+  auto targets = chassis->targets();
+  for (int i = 0; i < 4; i++) {
+    float t = std::clamp(targets[i], -32767.0f, 32767.0f);
+    target[i] = static_cast<int16_t>(std::lround(t));
+    current[i] = static_cast<int16_t>(uint16_t(frame.data[2 * i]) << 8 |
+                                      frame.data[2 * i + 1]);
+  }
+  std::array<uint8_t, telemetry_size> b;
+  encode_telemetry(receiver->safety.state, receiver->safety.braking,
+                   telemetryCount++, target, feedback.rpm, current, b);
+  udp->send_to(config::peer_ip, config::peer_port, b.data(), b.size());
+}
+
+void limitCurrents(CanFrame &frame, int16_t limit) {
   for (int i = 0; i < 4; i++) {
     int16_t c = static_cast<int16_t>(uint16_t(frame.data[2 * i]) << 8 |
                                      frame.data[2 * i + 1]);
-    c = std::clamp<int16_t>(c, -kMaxCurrent, kMaxCurrent);
+    c = std::clamp<int16_t>(c, -limit, limit);
     uint16_t u = static_cast<uint16_t>(c);
     frame.data[2 * i] = u >> 8;
     frame.data[2 * i + 1] = u & 255;
@@ -81,6 +113,46 @@ const char *stateName(State s) {
   }
   return "?";
 }
+
+void printTuning(const char *label, const Tuning &t) {
+  Serial.printf("[sakura] %s kp=%.3f ki=%.3f max_current=%.0f "
+                "speed_fraction=%.3f slew=%.0f\n",
+                label, t.kp, t.ki, t.max_current, t.speed_fraction,
+                t.slew_rpm_s);
+}
+
+/**
+ * @brief 受信した調整要求を処理し、Piへ応答する。
+ * 受理できるものは適用・保存する。NVS書き込みでループが止まるので、
+ * CAN送信の後に呼び、ARM/ブレーキ直後のゼロ電流フレームを送り終えるまで
+ * 保留する。戻った後の制御周期は改めて数え直す。
+ */
+void handleTuning() {
+  if (!receiver->tuning || wasActive || stopFrames > 0)
+    return;
+  TuningRequest request = *receiver->tuning;
+  receiver->tuning.reset();
+  // 受信から適用までに状態が変わっていれば拒否する。
+  if (request.result == TuningResult::Applied &&
+      (receiver->safety.state != State::Disarm || receiver->safety.braking))
+    request.result = TuningResult::NotDisarmed;
+  if (request.result == TuningResult::Applied) {
+    try {
+      apply_tuning(request.values, *chassis);
+      tuning = request.values;
+      bool saved = save_tuning(tuning);
+      printTuning(saved ? "調整値を適用・保存" : "調整値を適用(保存失敗)",
+                  tuning);
+    } catch (const std::exception &e) {
+      request.result = TuningResult::OutOfRange;
+      Serial.printf("[sakura] 調整値を適用できません: %s\n", e.what());
+    }
+    lastStepUs = micros();
+  }
+  std::array<uint8_t, tuning_size> reply;
+  encode_tuning_reply(request.result, tuning, reply);
+  udp->send_to(config::peer_ip, config::peer_port, reply.data(), reply.size());
+}
 } // namespace
 
 void setup() {
@@ -90,7 +162,13 @@ void setup() {
 
   try {
     chassis.emplace(wheels(), kLimits);
-    chassis->set_gains(kSpeedKp, kSpeedKi);
+    // 強制停止は調整値に関係なく、既定のゲインと電流上限で行う。
+    chassis->set_brake(kSpeedKp, kSpeedKi, kMaxCurrent);
+    Tuning stored = tuning;
+    bool loaded = load_tuning(stored);
+    tuning = loaded ? stored : default_tuning();
+    apply_tuning(tuning, *chassis);
+    printTuning(loaded ? "保存済み調整値" : "既定の調整値", tuning);
     receiver.emplace(config::peer_ip, config::peer_port);
     loop_.emplace(*receiver, *chassis, feedback);
     configOk = true;
@@ -169,12 +247,15 @@ void loop() {
     Serial.println("[sakura] 過速度 → FAULT");
   }
 
+  uint64_t accepted = receiver->safety.last_accepted();
   if (udp && !udp->poll(*receiver, now, healthy))
     loop_->transport_fault();
+  if (accepted != 0 && receiver->safety.last_accepted() != accepted)
+    maxGapMs = std::max<uint32_t>(maxGapMs, now - accepted);
 
   // CAN異常はDISARM中のみ自動復旧を試みる。ARMには再びPiの明示操作が必要。
-  if (receiver->safety.state != State::Armed && !canOk &&
-      now - lastRecover >= kCanRecoverMs) {
+  if (receiver->safety.state != State::Armed && !receiver->safety.braking &&
+      !canOk && now - lastRecover >= kCanRecoverMs) {
     lastRecover = now;
     bus.recover();
   }
@@ -185,21 +266,45 @@ void loop() {
     float dt = (nowUs - lastStepUs) * 1e-6f;
     lastStepUs = nowUs;
     CanFrame out = loop_->step(now, dt, wifiUp, canOk, inter);
-    limitCurrents(out);
-    bool armed = receiver->safety.state == State::Armed;
-    if (wasArmed && !armed)
+    bool braking = receiver->safety.braking;
+    // ブレーキは調整値ではなく既定の電流上限で行う。
+    limitCurrents(out, braking ? kMaxCurrent
+                               : static_cast<int16_t>(tuning.max_current));
+    bool active = receiver->safety.state == State::Armed || braking;
+    if (wasActive && !active)
       stopFrames = 5;
-    wasArmed = armed;
-    // ARM中と停止直後のみ送信。DISARM中はバスにACK相手がいないとbus offを招く。
-    if (armed || stopFrames > 0) {
-      if (stopFrames > 0 && !armed)
+    wasActive = active;
+    // ARM中・ブレーキ中と停止直後のみ送信。DISARM中はバスにACK相手がいないと
+    // bus offを招く。
+    if (active || stopFrames > 0) {
+      if (stopFrames > 0 && !active)
         stopFrames--;
       if (!bus.send(out)) {
         loop_->transport_fault();
         Serial.println("[sakura] CAN送信失敗 → FAULT");
       }
+      if (udp && now - lastTelemetry >= kTelemetryMs) {
+        lastTelemetry = now;
+        sendTelemetry(out);
+      }
     }
   }
+
+  // FAULTに入った原因の切り分け用。全て正常でcmd_ageが受信期限以内なら、
+  // 連番の重複・逆順か不正なパケット。
+  State state = receiver->safety.state;
+  if (state == State::Fault && loggedState != State::Fault)
+    Serial.printf(
+        "[sakura] FAULT: wifi=%d can=%d fb=%d inter=%d cmd_age=%lums\n", wifiUp,
+        canOk, fresh, inter,
+        accepted ? static_cast<unsigned long>(now - accepted) : 0UL);
+  loggedState = state;
+
+  // 調整要求はCAN送信の後に処理する(NVS書き込みで止まる前にゼロ電流を送る)。
+  if (udp)
+    handleTuning();
+  else
+    receiver->tuning.reset();
 
   // 1秒に1回、Piへ状態を通知する(情報用。失敗しても制御には影響しない)。
   if (udp && now - lastHeartbeat >= kHeartbeatMs) {
@@ -212,11 +317,14 @@ void loop() {
     udp->send_to(config::peer_ip, config::peer_port, beat.data(), beat.size());
   }
 
-  if (now - lastStatus >= kStatusMs && Serial.availableForWrite() >= 160) {
+  if (now - lastStatus >= kStatusMs && Serial.availableForWrite() >= 180) {
     lastStatus = now;
-    Serial.printf("[sakura] %s wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d\n",
+    Serial.printf("[sakura] %s wifi=%d can=%d fb=%d inter=%d rpm=%d,%d,%d,%d "
+                  "gap_max=%lums rssi=%d\n",
                   stateName(receiver->safety.state), wifiUp, canOk, fresh,
                   inter, feedback.rpm[0], feedback.rpm[1], feedback.rpm[2],
-                  feedback.rpm[3]);
+                  feedback.rpm[3], static_cast<unsigned long>(maxGapMs),
+                  wifiUp ? static_cast<int>(WiFi.RSSI()) : 0);
+    maxGapMs = 0;
   }
 }

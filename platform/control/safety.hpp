@@ -6,9 +6,15 @@
 #include "control/drive_command.hpp"
 #include <cstdint>
 namespace sakura {
-enum class Action : uint8_t { Disarm = 0, Arm = 1, Drive = 2, Stop = 3 };
+enum class Action : uint8_t {
+  Disarm = 0,
+  Arm = 1,
+  Drive = 2,
+  Stop = 3,
+  Brake = 4 ///< 強制停止。DISARMへ移り、ARMEDからなら全輪をブレーキする。
+};
 /// Actionの最大値。これを超える値は無効。
-constexpr unsigned action_max = static_cast<unsigned>(Action::Stop);
+constexpr unsigned action_max = static_cast<unsigned>(Action::Brake);
 /// 受信期限の初期値[ms]。初期ベンチ値で、実機で検証する。
 constexpr uint64_t default_timeout_ms = 180;
 /**
@@ -31,8 +37,16 @@ class Safety {
 public:
   State state = State::Disarm;
   uint64_t timeout_ms = default_timeout_ms;
+  /// ARMEDからBRAKEを受けてブレーキ中ならtrue。状態自体はDISARM。
+  bool braking = false;
+  /// ブレーキを始めた時刻[ms]。
+  uint64_t brake_since = 0;
   /**
-   * @brief FAULTへ移り、ニュートラル確認を破棄する。
+   * @brief 最後に指令を受理した時刻[ms]を返す。未受理なら0。
+   */
+  uint64_t last_accepted() const { return last_; }
+  /**
+   * @brief FAULTへ移り、ニュートラル確認とブレーキを破棄する。
    */
   void fault();
   /**
