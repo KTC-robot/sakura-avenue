@@ -1,13 +1,22 @@
 import json
 import math
-import socket
 from pathlib import Path
 import pytest
 from sakura_avenue.command import CommandMapper, DriveCommand, normalize
 from sakura_avenue.controller.enum import AxisCode, ButtonState
 from sakura_avenue.controller.model import AxisInfo, ControllerState
-from sakura_avenue.network import UdpTransport
-from sakura_avenue.protocol import Action, Packet, decode, encode, newer
+from sakura_avenue.protocol import (
+    Action,
+    ConfigAck,
+    ConfigResult,
+    Packet,
+    Param,
+    decode,
+    decode_command,
+    encode_command,
+    encode_config_ack,
+    encode_config_set,
+)
 from sakura_avenue.safety import Safety, State
 
 
@@ -50,38 +59,62 @@ VECTORS = json.loads(
 )
 
 
-@pytest.mark.parametrize("v", VECTORS)
-def test_vectors(v):
+@pytest.mark.parametrize("v", VECTORS["commands"], ids=lambda v: v["name"])
+def test_command_vectors(v):
     packet = Packet(
         v["sequence"], Action(v["action"]), DriveCommand(v["vx"], v["vy"], v["wz"])
     )
-    assert encode(packet).hex() == v["hex"]
-    assert decode(bytes.fromhex(v["hex"])) == packet
+    assert encode_command(packet).hex() == v["hex"]
+    assert decode_command(bytes.fromhex(v["hex"])) == packet
 
 
-@pytest.mark.parametrize("offset,value", [(0, 0), (2, 2), (3, 255)])
+def test_config_vectors():
+    for v in VECTORS["config_sets"]:
+        params = {Param(p): x for p, x in v["params"]}
+        assert encode_config_set(v["request_id"], params).hex() == v["hex"]
+    for v in VECTORS["config_acks"]:
+        ack = ConfigAck(v["request_id"], ConfigResult(v["result"]))
+        assert encode_config_ack(ack).hex() == v["hex"]
+        assert decode(bytes.fromhex(v["hex"])) == ack
+
+
+@pytest.mark.parametrize("offset,value", [(0, 0), (1, 1), (6, 255)])
 def test_bad_header(offset, value):
-    b = bytearray(encode(Packet(0, Action.DISARM)))
+    b = bytearray(encode_command(Packet(1, Action.DISARM)))
     b[offset] = value
     with pytest.raises(ValueError):
-        decode(bytes(b))
+        decode_command(bytes(b))
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 1.1])
 def test_invalid_values(value):
     with pytest.raises(ValueError):
-        encode(Packet(0, Action.DRIVE, DriveCommand(value, 0, 0)))
+        encode_command(Packet(1, Action.DRIVE, DriveCommand(value, 0, 0)))
 
 
 def test_lengths():
-    data = encode(Packet(0, Action.DISARM))
-    for n in range(20):
+    data = encode_command(Packet(1, Action.DISARM))
+    for n in range(len(data)):
         with pytest.raises(ValueError):
-            decode(data[:n])
+            decode_command(data[:n])
     with pytest.raises(ValueError):
-        decode(data + b"0")
+        decode_command(data + b"0")
     with pytest.raises(ValueError):
-        encode(Packet(0, Action.ARM, DriveCommand(1, 0, 0)))
+        encode_command(Packet(1, Action.ARM, DriveCommand(1, 0, 0)))
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {},
+        {Param.SPEED_KP: 20.5},
+        {Param.SPEED_KI: -0.1},
+        {Param.SPEED_KP: math.nan},
+    ],
+)
+def test_config_range(params):
+    with pytest.raises(ValueError):
+        encode_config_set(1, params)
 
 
 def test_safety_rearm_and_timeout():
@@ -94,30 +127,14 @@ def test_safety_rearm_and_timeout():
     assert not safety.accept(Packet(3, Action.ARM), 0.21)
     safety.accept(Packet(4, Action.DISARM), 0.22)
     assert safety.accept(Packet(5, Action.ARM), 0.23)
-    assert not safety.accept(Packet(5, Action.DRIVE), 0.24)
+    # 新しい認証セッションでは、ARMEDはFAULTになりDISARM→ARMからやり直す。
+    safety.new_session()
     assert safety.state == State.FAULT
-    safety.accept(Packet(6, Action.DISARM), 0.25)
-    safety.accept(Packet(7, Action.ARM), 0.26)
-    safety.accept(Packet(8, Action.STOP), 0.27)
+    assert not safety.accept(Packet(1, Action.ARM), 0.24)
+    safety.accept(Packet(2, Action.DISARM), 0.25)
+    safety.accept(Packet(3, Action.ARM), 0.26)
+    safety.accept(Packet(4, Action.STOP), 0.27)
     assert safety.state == State.STOP
-    assert not safety.accept(Packet(9, Action.ARM), 0.28)
+    assert not safety.accept(Packet(5, Action.ARM), 0.28)
     safety.tick(0.29, False)
     assert safety.state == State.FAULT
-
-
-def test_wrap():
-    assert newer(0, 0xFFFFFFFF) and not newer(1, 1) and not newer(0xFFFFFFFF, 0)
-
-
-def test_udp_localhost():
-    receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    receiver.bind(("127.0.0.1", 0))
-    receiver.settimeout(1)
-    transport = UdpTransport(*receiver.getsockname())
-    try:
-        packet = Packet(1, Action.DISARM)
-        transport.send(packet)
-        assert decode(receiver.recv(100)) == packet
-    finally:
-        transport.close()
-        receiver.close()

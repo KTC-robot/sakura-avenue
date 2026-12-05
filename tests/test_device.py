@@ -88,8 +88,9 @@ def test_syn_dropped_requires_reconnect(monkeypatch):
 
 def test_cli_disconnect_disarms_and_releases(monkeypatch):
     import sakura_avenue.main as pilot
+    from conftest import FakeTransport
+    from sakura_avenue.keys import OperatorKey
 
-    packets = []
     released = []
 
     def unplugged(timeout):
@@ -98,25 +99,15 @@ def test_cli_disconnect_disarms_and_releases(monkeypatch):
     fake = SimpleNamespace(
         axis_info={}, read_events=unplugged, close=lambda: released.append("controller")
     )
-
-    class Transport:
-        def __init__(self, *args):
-            pass
-
-        def send(self, packet):
-            packets.append(packet)
-
-        def poll_status(self):
-            return []
-
-        def close(self):
-            released.append("transport")
-
+    transport = FakeTransport()
+    transport.close = lambda: released.append("transport")
     monkeypatch.setattr(pilot, "find_controller", lambda: fake)
-    monkeypatch.setattr(pilot, "UdpTransport", Transport)
+    monkeypatch.setattr(pilot, "UdpTransport", transport)
+    monkeypatch.setattr(pilot, "load_key", lambda p: OperatorKey("op", b"\1" * 32))
     monkeypatch.setattr(
-        "sys.argv", ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000"]
+        "sys.argv",
+        ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000", "--key-file", "k"],
     )
     pilot.main()
-    assert len(packets) == 1 and packets[0].action == pilot.Action.DISARM
+    assert transport.actions == [pilot.Action.DISARM]
     assert released == ["transport", "controller"]

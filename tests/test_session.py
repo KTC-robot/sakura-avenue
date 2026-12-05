@@ -1,9 +1,9 @@
-from types import SimpleNamespace
 import pytest
 from sakura_avenue.command import DriveCommand
 from sakura_avenue.protocol import Action, Packet
 from sakura_avenue.safety import Safety, State
 from sakura_avenue.session import ArmSession, Phase
+from conftest import FakeTransport
 
 NEUTRAL = DriveCommand()
 MOVED = DriveCommand(0.5, 0.0, 0.0)
@@ -74,96 +74,6 @@ def test_receiver_reaches_armed_and_drives():
     assert safety.accept(Packet(seq, *s.update(now, MOVED)), now) is True
 
 
-def test_cli_waits_links_arms_and_drives(monkeypatch):
-    import sakura_avenue.main as pilot
-
-    packets, released = [], []
-    clock = {"t": 100.0}
-    calls = {"n": 0}
-
-    def read_events(timeout):
-        calls["n"] += 1
-        if calls["n"] > 80:  # 50Hz で約1.6秒後に終了
-            raise KeyboardInterrupt
-        return []
-
-    fake = SimpleNamespace(
-        axis_info={}, read_events=read_events, close=lambda: released.append("device")
-    )
-
-    class Transport:
-        def __init__(self, *args):
-            pass
-
-        def send(self, packet):
-            packets.append(packet)
-
-        def poll_status(self):
-            return []
-
-        def close(self):
-            released.append("transport")
-
-    monkeypatch.setattr(pilot, "find_controller", lambda: fake)
-    monkeypatch.setattr(pilot, "UdpTransport", Transport)
-    monkeypatch.setattr(pilot.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(
-        pilot.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + 0.02)
-    )
-    monkeypatch.setattr(
-        "sys.argv", ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000"]
-    )
-    pilot.main()
-    actions = [p.action for p in packets]
-    first_arm = actions.index(pilot.Action.ARM)
-    assert all(a == pilot.Action.DISARM for a in actions[:first_arm])
-    assert first_arm >= 50  # 約1秒のリンク時間
-    assert actions[first_arm : first_arm + 5] == [pilot.Action.ARM] * 5
-    assert pilot.Action.DRIVE in actions
-    assert actions[-1] == pilot.Action.DISARM
-    assert released == ["transport", "device"]
-
-
-def test_cli_no_arm_sends_only_disarm(monkeypatch):
-    import sakura_avenue.main as pilot
-
-    packets, clock, calls = [], {"t": 0.0}, {"n": 0}
-
-    def read_events(timeout):
-        calls["n"] += 1
-        if calls["n"] > 100:
-            raise KeyboardInterrupt
-        return []
-
-    fake = SimpleNamespace(axis_info={}, read_events=read_events, close=lambda: None)
-
-    class Transport:
-        def __init__(self, *args):
-            pass
-
-        def send(self, packet):
-            packets.append(packet)
-
-        def poll_status(self):
-            return []
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(pilot, "find_controller", lambda: fake)
-    monkeypatch.setattr(pilot, "UdpTransport", Transport)
-    monkeypatch.setattr(pilot.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(
-        pilot.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + 0.02)
-    )
-    monkeypatch.setattr(
-        "sys.argv",
-        ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000", "--no-arm"],
-    )
-    pilot.main()
-    assert {p.action for p in packets} == {pilot.Action.DISARM}
-
-
 def _drive(s, t0=0.0):
     """リンクからARM送信まで進め、DRIVING入りした時刻を返す。"""
     s.update(t0, NEUTRAL)
@@ -229,42 +139,91 @@ def test_cli_rejects_auto_arm_rate_slower_than_receiver_timeout(monkeypatch):
         pilot.main()
 
 
-def test_cli_accepts_slow_rate_with_no_arm(monkeypatch):
-    import sakura_avenue.main as pilot
+def test_cli_waits_links_arms_and_drives(run_pilot):
+    transport, released = FakeTransport(), []
+    pilot, _ = run_pilot(transport, [], ticks=80, released=released)
+    actions = transport.actions
+    first_arm = actions.index(pilot.Action.ARM)
+    assert all(a == pilot.Action.DISARM for a in actions[:first_arm])
+    assert first_arm >= 50  # 約1秒のリンク時間
+    assert actions[first_arm : first_arm + 5] == [pilot.Action.ARM] * 5
+    assert pilot.Action.DRIVE in actions
+    assert actions[-1] == pilot.Action.DISARM
+    assert transport.released + released == ["transport", "device"]
 
-    packets, clock, calls = [], {"t": 0.0}, {"n": 0}
 
-    def read_events(timeout):
-        calls["n"] += 1
-        if calls["n"] > 3:
-            raise KeyboardInterrupt
+def test_cli_does_not_send_until_session_established(run_pilot):
+    """DTLSセッション確立前は指令を送らない。確立したらリンクからやり直す。"""
+    transport = FakeTransport(session=None)
+
+    def inbound(now):
+        if now >= 101.0:
+            transport.session = 1
         return []
 
-    fake = SimpleNamespace(axis_info={}, read_events=read_events, close=lambda: None)
+    transport.inbound = inbound
+    pilot, _ = run_pilot(transport, [], ticks=150)
+    actions = transport.actions
+    # 確立(1秒後)からさらにlink-time(1秒)経つまではARMしない。
+    assert actions.index(pilot.Action.ARM) >= 50
+    assert pilot.Action.DRIVE in actions
 
-    class Transport:
-        def __init__(self, *args):
-            pass
 
-        def send(self, packet):
-            packets.append(packet)
+def test_cli_holds_arm_until_config_applied(run_pilot):
+    from sakura_avenue.protocol import ConfigAck, ConfigResult, Param
 
-        def poll_status(self):
-            return []
+    transport = FakeTransport()
 
-        def close(self):
-            pass
+    def inbound(now):
+        if now >= 103.0 and transport.configs:
+            return [ConfigAck(transport.configs[-1][0], ConfigResult.APPLIED)]
+        return []
 
-    monkeypatch.setattr(pilot, "find_controller", lambda: fake)
-    monkeypatch.setattr(pilot, "UdpTransport", Transport)
-    monkeypatch.setattr(pilot.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(
-        pilot.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + 0.2)
-    )
-    monkeypatch.setattr(
-        "sys.argv",
-        ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000"]
-        + ["--hz", "5", "--no-arm"],
-    )
-    pilot.main()
-    assert packets and {p.action for p in packets} == {pilot.Action.DISARM}
+    transport.inbound = inbound
+    pilot, _ = run_pilot(transport, ["--param", "kp=12", "--param", "ki=2"], 250)
+    assert transport.configs[0][1] == {Param.SPEED_KP: 12.0, Param.SPEED_KI: 2.0}
+    actions = transport.actions
+    assert actions.index(pilot.Action.ARM) >= 150  # 反映(3秒後)まではDISARMのみ
+    assert pilot.Action.DRIVE in actions
+
+
+def test_cli_never_arms_when_config_rejected(run_pilot):
+    from sakura_avenue.protocol import ConfigAck, ConfigResult
+
+    transport = FakeTransport()
+
+    def inbound(now):
+        if transport.configs:
+            return [ConfigAck(transport.configs[-1][0], ConfigResult.OUT_OF_RANGE)]
+        return []
+
+    transport.inbound = inbound
+    pilot, _ = run_pilot(transport, ["--param", "kp=12"], 150)
+    assert set(transport.actions) == {pilot.Action.DISARM}
+    assert len(transport.configs) == 1  # 拒否されたら送り直さない
+
+
+@pytest.mark.parametrize("arg", ["kp=21", "ki=-1", "kd=1", "kp"])
+def test_cli_rejects_invalid_param(run_pilot, arg):
+    with pytest.raises(SystemExit):
+        run_pilot(FakeTransport(), ["--param", arg], 1)
+
+
+def test_cli_requires_key_file(monkeypatch):
+    import sakura_avenue.main as pilot
+
+    monkeypatch.setattr("sys.argv", ["sakura-pilot", "--host", "127.0.0.1"])
+    with pytest.raises(SystemExit):
+        pilot.main()
+
+
+def test_cli_no_arm_sends_only_disarm(run_pilot):
+    transport = FakeTransport()
+    pilot, _ = run_pilot(transport, ["--no-arm"], 100)
+    assert set(transport.actions) == {pilot.Action.DISARM}
+
+
+def test_cli_accepts_slow_rate_with_no_arm(run_pilot):
+    transport = FakeTransport()
+    pilot, _ = run_pilot(transport, ["--hz", "5", "--no-arm"], 3, dt=0.2)
+    assert transport.actions and set(transport.actions) == {pilot.Action.DISARM}

@@ -1,18 +1,21 @@
-"""PS操縦CLI。送信先を明示した場合のみ送信し、リンク成立後にARMする。"""
+"""PS操縦CLI。送信先と鍵を明示した場合のみ、DTLSセッション上でリンク成立後にARMする。"""
 
 import argparse
 import logging
 import time
 from .command import CommandMapper, DriveCommand
+from .config_sync import ConfigSync
 from .controller.device import find_controller
 from .controller.enum import ButtonCode, ButtonState
 from .controller.model import AxisInputEvent, ControllerState
+from .keys import load_key
 from .network import UdpTransport
-from .protocol import Action, DeviceState, Packet
+from .protocol import NAMES, Action, ConfigAck, DeviceState
 from .session import ArmSession
 
 log = logging.getLogger(__name__)
-STATUS_TIMEOUT_S = 3.0  # ハートビート(1秒周期)がこの時間途絶えたら警告
+# ハートビート(1秒周期)がこの時間途絶えたら警告し、セッションを張り直す。
+STATUS_TIMEOUT_S = 3.0
 # 受信側の指令タイムアウト[s]。C++ default_timeout_ms / safety.Safety の既定値と同じ。
 RECEIVER_TIMEOUT_S = 0.18
 
@@ -25,17 +28,38 @@ def _new_state(device) -> ControllerState:
     )
 
 
+def _param(text: str):
+    """NAME=VALUE を (Param, float) へ変換する。"""
+    name, sep, value = text.partition("=")
+    if not sep or name not in NAMES:
+        raise argparse.ArgumentTypeError(f"expected {'|'.join(NAMES)}=VALUE")
+    try:
+        return NAMES[name], float(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from e
+
+
 def main() -> None:
     """PS入力を読み、送信先の指定時にリンク成立後のARMとDRIVEを送信する。
 
-    コントローラー接続後、スティックがニュートラルのままlink-time続いたら
-    ARMを送る。切断・終了時はDISARMを送って終了する。
+    受信側とDTLSセッションを確立し、--paramの設定が反映されたことを確認してから、
+    コントローラー接続後スティックがニュートラルのままlink-time続いたらARMを送る。
+    セッションを張り直したらリンクからやり直す。切断・終了時はDISARMを送って終了する。
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", help="Explicit test receiver IPv4; omitted = preview")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument(
+        "--key-file", help="operator key file (sakura-keygen); required with --host"
+    )
+    parser.add_argument(
+        "--param",
+        type=_param,
+        action="append",
+        default=[],
+        help="receiver setting NAME=VALUE (kp, ki); applied while DISARM",
+    )
     parser.add_argument("--verbose", action="store_true")
-    parser.add_argument("--source-port", type=int, default=0)
     parser.add_argument("--hz", type=float, default=50.0)
     parser.add_argument(
         "--link-time",
@@ -64,17 +88,24 @@ def main() -> None:
             auto_arm=not args.no_arm,
         )
         ArmSession(**session_args)
+        config = ConfigSync(dict(args.param))
     except ValueError as e:
         parser.error(str(e))
+    key = None
+    if args.host:
+        if not args.key_file:
+            parser.error("--key-file is required with --host")
+        try:
+            key = load_key(args.key_file)
+        except (OSError, ValueError) as e:
+            parser.error(f"key file: {e}")
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO)
-    transport = (
-        UdpTransport(args.host, args.port, args.source_port) if args.host else None
-    )
+    transport = UdpTransport(args.host, args.port, key) if key else None
     device = None
     state = None
     session = None
     mapper = CommandMapper()
-    sequence = 0
+    known_session = None
     last_scan = float("-inf")
     last_status = time.monotonic()
     no_status_warned = False
@@ -88,21 +119,37 @@ def main() -> None:
                     state = _new_state(device)
                     session = ArmSession(**session_args)
                     log.info("controller connected; linking (neutral sticks)")
+            established = True
             if transport:
-                for status in transport.poll_status():
+                for message in transport.poll(start):
+                    if isinstance(message, ConfigAck):
+                        config.on_ack(message)
+                        continue
                     last_status, no_status_warned = start, False
                     log.info(
                         "STATUS=%s モータ%s",
-                        status.state.name,
-                        "OK" if status.motor_ok else "NG",
+                        message.state.name,
+                        "OK" if message.motor_ok else "NG",
                     )
                     if session is not None and session.on_status(
-                        start, status.state == DeviceState.ARMED
+                        start, message.state == DeviceState.ARMED
                     ):
                         log.warning("受信側がARMEDでないため、DISARMからやり直します")
                 if not no_status_warned and start - last_status > STATUS_TIMEOUT_S:
                     no_status_warned = True
                     log.warning("STATUS応答なし(%.0f秒)", STATUS_TIMEOUT_S)
+                    if transport.session is not None:
+                        log.warning("DTLSセッションを張り直します")
+                        transport.reset()
+                if transport.session != known_session:
+                    known_session = transport.session
+                    if known_session is not None:
+                        log.info("DTLSセッション確立(#%d)", known_session)
+                        last_status, no_status_warned = start, False
+                        config.on_session()
+                        if device is not None:
+                            session = ArmSession(**session_args)
+                established = transport.session is not None
             action, command = Action.DISARM, DriveCommand()
             if device is not None:
                 for event in device.read_events(0):
@@ -118,13 +165,18 @@ def main() -> None:
                             raise KeyboardInterrupt
                 demand = mapper.map(state)
                 log.debug("preview demand=%s", demand)
-                before = session.phase
-                action, command = session.update(start, demand)
-                if session.phase != before:
-                    log.info("session phase: %s -> %s", before.name, session.phase.name)
+                # 設定の反映を確認するまでは、ARMへ進めずDISARMを送り続ける。
+                if established and not config.pending:
+                    before = session.phase
+                    action, command = session.update(start, demand)
+                    if session.phase != before:
+                        log.info(
+                            "session phase: %s -> %s", before.name, session.phase.name
+                        )
             if transport:
-                transport.send(Packet(sequence, action, command))
-                sequence = (sequence + 1) & 0xFFFFFFFF
+                transport.send(action, command)
+                if established and config.due(start):
+                    transport.send_config(config.request_id, config.params)
             time.sleep(max(0, 1 / args.hz - (time.monotonic() - start)))
     except (KeyboardInterrupt, OSError):
         log.info("controller stopped/disconnected; DISARM")
@@ -132,7 +184,7 @@ def main() -> None:
         try:
             if transport:
                 try:
-                    transport.send(Packet(sequence, Action.DISARM, DriveCommand()))
+                    transport.send(Action.DISARM, DriveCommand())
                 finally:
                     transport.close()
         finally:

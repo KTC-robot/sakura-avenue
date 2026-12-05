@@ -43,7 +43,8 @@ motor_rpm[motor_index] = wheel_rpm × g × motor_sign
 
 - 物理インターロックのGPIO(`kInterlockGpio`、現在は未配線で駆動電源の物理遮断のみに依存)
 - タイマー起点の周期制御とwatchdog(現在は`loop()`内の5ms周期)
-- 認証されたセッションと操縦者のニュートラル/再許可操作
+- 操縦者のニュートラル/再許可操作のUI(認証されたセッションはDTLS 1.2 PSKで実装済み。[network.md](network.md))
+- ESP32のflash暗号化とsecure boot(ファームに埋め込んだPSKの保護)
 - 設定検証成功と物理許可の両方がなければTWAIを開始しない
 - CAN bus-offではゼロフレームも届かないので電源遮断を実行
 

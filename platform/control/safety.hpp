@@ -1,6 +1,8 @@
 /**
  * @file safety.hpp
- * @brief 受信指令の形式と、受信期限・連番・再許可による安全状態(セッション)を定義する。
+ * @brief 受信指令の形式と、受信期限・再許可による安全状態を定義する。
+ *
+ * 連番の順序・リプレイ拒否はDTLSセッション層(network/receiver.hpp)が保証する。
  */
 #pragma once
 #include "control/drive_command.hpp"
@@ -25,7 +27,6 @@ struct Packet {
  */
 class Safety {
   bool have_ = false, neutral_ = false;
-  uint32_t seq_ = 0;
   uint64_t last_ = 0;
 
 public:
@@ -35,6 +36,11 @@ public:
    * @brief FAULTへ移り、ニュートラル確認を破棄する。
    */
   void fault();
+  /**
+   * @brief 新しい認証セッションが始まった。ARMEDならFAULTへ移り、
+   *        ニュートラル確認を破棄する(新セッション内でDISARM→ARMが必要)。
+   */
+  void new_session();
   /**
    * @brief 受信期限と健全性を監視する。
    * @param now 単調時計[ms]。
