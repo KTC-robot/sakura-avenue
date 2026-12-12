@@ -35,6 +35,7 @@ class Space:
     def to_unit(self, kp: float, ki: float) -> tuple[float, float]:
         """ゲインを[0, 1]^2へ写す(範囲外は端に寄せる)。"""
         lo, hi = self.kp
+        kp = min(hi, max(lo, kp))  # kp=0(基準として有効)でもlogを取れるように
         u = (math.log(kp) - math.log(lo)) / (math.log(hi) - math.log(lo))
         v = (ki - self.ki[0]) / (self.ki[1] - self.ki[0])
         return _clip(u), _clip(v)

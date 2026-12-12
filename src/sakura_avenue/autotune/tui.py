@@ -60,7 +60,7 @@ def render(tuner: Autotuner, logs: list[str], rows: int, columns: int) -> list[s
     gains = tuner.current or (tuner.sync.desired.kp, tuner.sync.desired.ki)
     applied = "反映待ち" if tuner.sync.pending else "反映済み"
     lines.append(f"現在 kp={gains[0]:.3f} ki={gains[1]:.3f} ({applied})")
-    best = tuner.bo.best
+    best = tuner.best
     if best:
         (kp, ki), cost = best
         lines.append(f"最良 kp={kp:.3f} ki={ki:.3f} 評価値={cost:.4f}")

@@ -5,13 +5,16 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
-from sakura_avenue.network import UdpTransport
+from sakura_avenue.network import TELEMETRY_KEEP, UdpTransport
 from sakura_avenue.protocol import (
+    DeviceState,
+    Telemetry,
     Tuning,
     TuningReply,
     TuningResult,
     decode_tuning,
     decode_tuning_reply,
+    encode_telemetry,
     encode_tuning,
     encode_tuning_reply,
 )
@@ -156,6 +159,26 @@ def test_sync_resends_after_receiver_restart(tmp_path):
     assert sync.pending
 
 
+def test_sync_resends_confirmed_value_after_unconfirmed_change():
+    """未確認の値が受信側に届いた可能性があるので、確認済みの値へ戻すときも送り直す。"""
+    sync = TuningSync(None, DEFAULT)
+    sync.on_reply(reply(DEFAULT))
+    assert not sync.pending
+    candidate = Tuning(5.0, 1.0, *DEFAULT.values()[2:])
+    sync.request(candidate)
+    assert sync.due(0.0)  # 送ったが応答が失われた
+    sync.request(DEFAULT)
+    assert sync.pending and sync.due(1.0)
+    sync.on_reply(reply(DEFAULT))
+    assert not sync.pending
+    # 確認済みの値から変えるときは、確認を保ったまま(戻せばそのまま反映済み)。
+    sync.request(candidate)
+    sync.on_reply(reply(candidate))
+    sync.request(DEFAULT)
+    sync.request(candidate)
+    assert not sync.pending
+
+
 def test_sync_warns_once_without_reply(tmp_path, caplog):
     p = tmp_path / "g.toml"
     p.write_text(EXAMPLE.read_text())
@@ -183,6 +206,38 @@ def test_send_tuning_and_reply_over_udp():
         assert len(statuses) == 1
         assert transport.take_replies() == [reply(DEFAULT)]
         assert transport.take_replies() == []
+    finally:
+        transport.close()
+        esp.close()
+
+
+def test_untaken_telemetry_is_bounded():
+    """sakura-pilotはテレメトリを取り出さない。溜め続けず、新しい分だけ残す。"""
+    esp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    esp.bind(("127.0.0.1", 0))
+    transport = UdpTransport(*esp.getsockname())
+    pi = ("127.0.0.1", transport.socket.getsockname()[1])
+    total = TELEMETRY_KEEP + 100
+    try:
+        for i in range(total):
+            t = Telemetry(DeviceState.ARMED, False, i, (0,) * 4, (0,) * 4, (0,) * 4)
+            esp.sendto(encode_telemetry(t), pi)
+            if i % 50 == 49:
+                time.sleep(0.01)
+                transport.poll_status()
+        # 最後のパケットが届くまで読む(固定の待ち時間に頼らない)。
+        kept = []
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            transport.poll_status()
+            kept = list(transport._telemetry)
+            if kept and kept[-1].counter == total - 1:
+                break
+            time.sleep(0.01)
+        kept = transport.take_telemetry()
+        assert len(kept) == TELEMETRY_KEEP
+        assert [t.counter for t in kept] == list(range(total - TELEMETRY_KEEP, total))
+        assert transport.take_telemetry() == []
     finally:
         transport.close()
         esp.close()

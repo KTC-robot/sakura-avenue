@@ -127,6 +127,16 @@ class TuningSync:
         check(tuning)
         if tuning == self.desired:
             return
+        self._replace(tuning)
+
+    def _replace(self, tuning: Tuning) -> None:
+        """送る値を差し替える。
+
+        直前の値を送ったが未確認なら、応答が失われただけで受信側に反映されている
+        かもしれない。確認済みの値へ戻すときも送り直して応答を待つよう、確認を捨てる。
+        """
+        if self.pending and self._sending_since is not None:
+            self.confirmed = None
         self.desired = tuning
         self._sending_since = None
         self._warned = False
@@ -165,9 +175,7 @@ class TuningSync:
             return False
         if tuning == self.desired:
             return False
-        self.desired = tuning
-        self._sending_since = None
-        self._warned = False
+        self._replace(tuning)
         log.info("調整値の変更を検出: %s", _format(tuning))
         return True
 

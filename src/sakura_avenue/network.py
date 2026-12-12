@@ -3,6 +3,7 @@
 import errno
 import logging
 import socket
+from collections import deque
 from .protocol import (
     Packet,
     Status,
@@ -17,6 +18,8 @@ from .protocol import (
 )
 
 log = logging.getLogger(__name__)
+# 取り出さないテレメトリは古い順に捨てる(10msごとに届くので約2.5秒分)。
+TELEMETRY_KEEP = 256
 # 時間がたてば直る送信失敗。その1パケットを捨てて周期送信を続ける。
 TRANSIENT_ERRORS = frozenset(
     {
@@ -41,7 +44,7 @@ class UdpTransport:
             raise ValueError("source port")
         self.destination = (host, port)
         self._replies: list[TuningReply] = []
-        self._telemetry: list[Telemetry] = []
+        self._telemetry: deque[Telemetry] = deque(maxlen=TELEMETRY_KEEP)
         self._send_failing = False
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -107,8 +110,12 @@ class UdpTransport:
         return replies
 
     def take_telemetry(self) -> list[Telemetry]:
-        """poll_status() までに届いたテレメトリを取り出す。"""
-        telemetry, self._telemetry = self._telemetry, []
+        """poll_status() までに届いたテレメトリを古い順に取り出す。
+
+        取り出さずにいると、新しいTELEMETRY_KEEP件だけが残る(sakura-pilotは使わない)。
+        """
+        telemetry = list(self._telemetry)
+        self._telemetry.clear()
         return telemetry
 
     def close(self) -> None:

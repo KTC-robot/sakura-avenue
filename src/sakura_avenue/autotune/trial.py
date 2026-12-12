@@ -104,6 +104,18 @@ class Autotuner:
         """評価値を記録した試行の数(不良として記録したものを含む)。"""
         return len(self.bo.observations)
 
+    @property
+    def best(self) -> tuple[tuple[float, float], float] | None:
+        """評価できた試行のうち評価値が最小のゲイン(kp, ki)と評価値。
+
+        不良として記録した試行は、ベイズ最適化には罰則として渡すが、ここでは選ばない。
+        """
+        done = [r for r in self.records if r.cost is not None]
+        if not done:
+            return None
+        r = min(done, key=lambda r: r.cost.total)
+        return (r.kp, r.ki), r.cost.total
+
     def _tuning(self, gains: tuple[float, float]) -> Tuning:
         return replace(self.base, kp=gains[0], ki=gains[1])
 
@@ -221,10 +233,10 @@ class Autotuner:
             self.message = f"試行{self.done_trials}完了。Enterで次の試行"
 
     def _finish(self) -> None:
-        best = self.bo.best
+        best = self.best
         if best is None:
             self.stage = Stage.DONE
-            self.message = "評価済みの試行がありません。qで終了"
+            self.message = "評価できた試行がありません。qで終了(基準の値へ戻します)"
             return
         (kp, ki), cost = best
         self.result = self._tuning((kp, ki))

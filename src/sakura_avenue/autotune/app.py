@@ -273,7 +273,7 @@ def main(argv=None) -> None:
         pass
     tuner: Autotuner = args.tuner
     print(f"試行 {tuner.done_trials}/{tuner.trials}。記録: {args.log}")
-    best = tuner.bo.best
+    best = tuner.best
     if best:
         (kp, ki), cost = best
         print(f"最良 kp={kp:.4g} ki={ki:.4g} 評価値={cost:.4f}")

@@ -1,5 +1,7 @@
 import math
+from dataclasses import replace
 import pytest
+from sakura_avenue.autotune import app
 from sakura_avenue.autotune.bayes import BayesOpt, Space
 from sakura_avenue.autotune.cost import evaluate
 from sakura_avenue.autotune.pattern import Pattern, axis_speed
@@ -27,6 +29,13 @@ def test_space_round_trip_and_validation():
         Space((0.0, 20.0), (0.0, 10.0))
     with pytest.raises(ValueError):
         Space((1.0, 20.0), (5.0, 5.0))
+
+
+def test_zero_kp_baseline_starts_at_lower_bound():
+    """kp=0は調整値として有効。探索範囲の下限へ寄せて最初に試す。"""
+    assert SPACE.to_unit(0.0, 3.0) == pytest.approx((0.0, 0.3))
+    tuner = Autotuner(replace(DEFAULT, kp=0.0), SPACE, 2, _pattern(), seed=0)
+    assert tuner.bo.suggest() == pytest.approx((1.0, 3.0))
 
 
 def test_bayes_finds_minimum_of_bowl():
@@ -183,7 +192,7 @@ def test_auto_trials_run_to_completion_and_apply_best():
     assert tuner.stage == Stage.DONE
     assert [r.status for r in tuner.records] == ["完了"] * 3
     assert all(r.cost.samples > 100 for r in tuner.records)
-    (kp, ki), _ = tuner.bo.best
+    (kp, ki), _ = tuner.best
     assert esp.tuning.kp == pytest.approx(kp, rel=1e-6)  # 最良の値が反映されている
     assert esp.state == DeviceState.DISARM
 
@@ -209,6 +218,106 @@ def test_stop_key_brakes_then_retry_and_reject():
     tuner.on_key(Key.REJECT)
     assert tuner.records[-1].status == "不良" and tuner.records[-1].penalty >= 2
     assert tuner.done_trials == 1 and tuner.stage == Stage.IDLE
+
+
+def test_finish_never_applies_rejected_gains():
+    """不良だけで終えたら、どのゲインも選ばず反映しない(終了時に基準へ戻す)。"""
+    tuner = Autotuner(DEFAULT, SPACE, 5, _pattern(), seed=0)
+    esp = FakeEsp()
+    for _ in range(2):
+        tuner.on_key(Key.START)
+        now = 0.0
+        while tuner.stage != Stage.RUN:
+            now = _drive(tuner, esp, 0.02, start=now)
+        tuner.on_key(Key.STOP)
+        tuner.on_key(Key.REJECT)
+    assert [r.status for r in tuner.records] == ["不良"] * 2
+    assert tuner.best is None
+    tuner.on_key(Key.FINISH)
+    assert tuner.stage == Stage.DONE and tuner.result is None
+
+
+def test_best_ignores_rejected_trials():
+    tuner = Autotuner(DEFAULT, SPACE, 2, _pattern(), continuous=True, seed=0)
+    esp = FakeEsp()
+    tuner.on_key(Key.START)
+    now = 0.0
+    while tuner.stage != Stage.RUN:
+        now = _drive(tuner, esp, 0.02, start=now)
+    tuner.on_key(Key.STOP)
+    tuner.on_key(Key.REJECT)  # 1試行目は不良
+    tuner.on_key(Key.START)
+    _drive(tuner, esp, 30.0, start=now)
+    assert tuner.stage == Stage.DONE
+    assert [r.status for r in tuner.records] == ["不良", "完了"]
+    good = tuner.records[1]
+    assert tuner.best == ((good.kp, good.ki), good.cost.total)
+    assert tuner.result.kp == good.kp and esp.tuning.kp == pytest.approx(good.kp)
+
+
+class FakeTransport:
+    """restore() 用の送信路。調整要求を受けたら、ackならAPPLIEDを返す。"""
+
+    def __init__(self, ack=True):
+        self.ack = ack
+        self.tunings = []
+        self.actions = []
+        self._replies = []
+
+    def send(self, packet):
+        self.actions.append(packet.action)
+
+    def send_tuning(self, tuning):
+        self.tunings.append(tuning)
+        if self.ack:
+            self._replies.append(TuningReply(TuningResult.APPLIED, tuning))
+
+    def poll_status(self):
+        return []
+
+    def take_replies(self):
+        replies, self._replies = self._replies, []
+        return replies
+
+
+def _rejected_only_tuner():
+    """2試行とも不良にして終える。最初の候補は基準なので、2試行目で値が変わる。"""
+    tuner = Autotuner(DEFAULT, SPACE, 5, _pattern(), seed=0)
+    esp = FakeEsp()
+    now = 0.0
+    for _ in range(2):
+        tuner.on_key(Key.START)
+        while tuner.stage != Stage.RUN:
+            now = _drive(tuner, esp, 0.02, start=now)
+        tuner.on_key(Key.STOP)
+        tuner.on_key(Key.REJECT)
+    assert esp.tuning != DEFAULT  # 受信側には不良の候補が残っている
+    tuner.on_key(Key.FINISH)
+    assert tuner.stage == Stage.DONE and tuner.result is None
+    return tuner
+
+
+def test_restore_sends_baseline_after_rejected_only_finish():
+    tuner = _rejected_only_tuner()
+    transport = FakeTransport()
+    app.restore(transport, tuner, 0)
+    assert transport.tunings and transport.tunings[-1] == DEFAULT
+    assert tuner.restored
+
+
+def test_restore_waits_for_ack_after_unconfirmed_candidate(monkeypatch):
+    """候補を送って応答が失われたあとでも、基準を送り直して応答を待つ。"""
+    monkeypatch.setattr(app, "RESTORE_S", 0.2)
+    tuner = Autotuner(DEFAULT, SPACE, 5, _pattern(), seed=0)
+    tuner.on_reply(TuningReply(TuningResult.APPLIED, DEFAULT))  # 基準は確認済み
+    tuner.sync.request(replace(DEFAULT, kp=5.0))
+    assert tuner.sync.due(0.0)  # 候補を送ったが応答なし
+    transport = FakeTransport(ack=False)
+    app.restore(transport, tuner, 0)
+    assert transport.tunings == [DEFAULT] and not tuner.restored
+    transport.ack = True
+    app.restore(transport, tuner, 0)
+    assert transport.tunings[-1] == DEFAULT and tuner.restored
 
 
 def test_missing_telemetry_stops():
