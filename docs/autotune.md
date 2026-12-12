@@ -34,7 +34,7 @@ uv run sakura-autotune --host 10.42.0.50 --gains gains.toml --mode manual
 | `--ki-range` | `0,10` | kiの探索範囲 |
 | `--out` | `gains.best.toml` | 最良の値の保存先(`--gains` と別のファイル) |
 | `--log` | `autotune_log.csv` | 全試行の記録 |
-| `--continuous` | なし | 2回目以降の試行をEnterなしで続ける(直前の試行が正常に終わったときだけ) |
+| `--continuous` | なし | 2回目以降の試行をEnterなしで続ける(直前の試行が正常に終わったときだけ。停止から復旧したあとはEnterを待つ) |
 | `--seed` | なし | 乱数のseed(同じ探索を再現したいとき) |
 | `--port` / `--source-port` | 50000 / 50001 | `sakura-pilot` と同じ |
 
@@ -91,7 +91,7 @@ ID1     2198    2150    640            |##########      |##
 
 ### 終了(q)
 
-- 走行中なら、先に1.1秒BRAKEを送って止めます。
+- 走行中・強制停止中なら、先に1.1秒BRAKEを送って止めます。
 - 最良の値を反映し終える前に終了したときは、ESPの値を基準(`--gains`)へ戻します(試した値がNVSに残るため)。戻せなかったときは画面を閉じたあとに表示されるので、`sakura-pilot --gains gains.toml` で送り直してください。
 
 ## 評価値

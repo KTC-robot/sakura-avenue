@@ -229,8 +229,10 @@ def restore(transport: UdpTransport, tuner: Autotuner, sequence: int) -> int:
     受信側は試した値をNVSに保存しているため、戻さないと次の起動でも残る。
     DISARMを送りながら最大RESTORE_S秒待つ。
     """
-    if tuner.stage in (Stage.RUN, Stage.ARMING):
-        # 走行中に終えたときは、先にブレーキで止める(受信側はブレーキ中の調整を拒否)。
+    if tuner.stage in (Stage.RUN, Stage.ARMING, Stage.STOPPED):
+        # 走行中・強制停止中に終えたときは、ブレーキを最後まで送る。DISARMだけで通信を
+        # 切ると受信期限でFAULTになり、制動が途中で解除される(受信側はブレーキ中の
+        # 調整も拒否する)。
         end = time.monotonic() + BRAKE_S
         while time.monotonic() < end:
             transport.send(Packet(sequence, Action.BRAKE, DriveCommand()))

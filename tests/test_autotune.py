@@ -320,6 +320,39 @@ def test_restore_waits_for_ack_after_unconfirmed_candidate(monkeypatch):
     assert transport.tunings[-1] == DEFAULT and tuner.restored
 
 
+def test_restore_keeps_braking_when_quit_while_stopped(monkeypatch):
+    """強制停止の直後に終えても、制動に必要な時間BRAKEを送ってからDISARMする。"""
+    monkeypatch.setattr(app, "BRAKE_S", 0.1)
+    tuner = Autotuner(DEFAULT, SPACE, 5, _pattern(), seed=0)
+    tuner.on_reply(TuningReply(TuningResult.APPLIED, DEFAULT))
+    tuner.on_key(Key.START)
+    tuner.on_key(Key.STOP)  # 同じ入力処理でspaceとqを読んだ場合
+    assert tuner.stage == Stage.STOPPED and not tuner.sync.pending
+    transport = FakeTransport()
+    app.restore(transport, tuner, 0)
+    assert transport.actions[0] == Action.BRAKE
+    assert transport.actions.count(Action.BRAKE) >= 3
+    assert tuner.restored
+
+
+def test_continuous_waits_for_enter_after_retry():
+    """連続実行でも、停止から復旧したあとはEnterを待つ。"""
+    tuner = Autotuner(DEFAULT, SPACE, 5, _pattern(), continuous=True, seed=0)
+    esp = FakeEsp()
+    tuner.on_key(Key.START)
+    now = 0.0
+    while tuner.done_trials < 1 or tuner.stage != Stage.RUN:
+        now = _drive(tuner, esp, 0.02, start=now)
+    assert tuner.records[-1].status == "完了"  # 1試行目は正常に終わった
+    tuner.on_key(Key.STOP)
+    tuner.on_key(Key.RETRY)
+    now = _drive(tuner, esp, 1.0, start=now)
+    assert tuner.stage == Stage.IDLE and esp.state == DeviceState.DISARM
+    tuner.on_key(Key.START)
+    _drive(tuner, esp, 1.5, start=now)
+    assert tuner.stage == Stage.RUN
+
+
 def test_missing_telemetry_stops():
     tuner = Autotuner(DEFAULT, SPACE, 2, _pattern(), seed=0)
     esp = FakeEsp(deliver_telemetry=False)

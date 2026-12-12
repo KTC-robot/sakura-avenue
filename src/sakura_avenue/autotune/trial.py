@@ -94,6 +94,8 @@ class Autotuner:
         self._last_telemetry: float | None = None
         self._last_now: float | None = None
         self._last_action = Action.DISARM
+        # 連続実行で次の試行を自動で始めてよいか。試行が正常に評価されたときだけ立てる。
+        self._auto_next = False
 
     @property
     def manual(self) -> bool:
@@ -168,6 +170,7 @@ class Autotuner:
             return
         self.stage = Stage.STOPPED
         self._session = None
+        self._auto_next = False
         log.warning("強制停止: %s", reason)
         self.message = f"停止: {reason}。r=やり直し x=このゲインを不良に q=終了"
 
@@ -177,6 +180,7 @@ class Autotuner:
         if self.done_trials >= self.trials:
             self._finish()
             return
+        self._auto_next = False
         gains = self.bo.suggest()
         self.current = gains
         self.sync.request(self._tuning(gains))
@@ -227,6 +231,7 @@ class Autotuner:
         )
         self.current = None
         self.stage = Stage.IDLE
+        self._auto_next = True
         if self.done_trials >= self.trials:
             self._finish()
         else:
@@ -264,9 +269,9 @@ class Autotuner:
         if self.stage == Stage.STOPPED:
             return Action.BRAKE, NEUTRAL
         if self.stage == Stage.IDLE:
-            # 連続実行は、直前の試行が正常に終わったときだけ(異常の繰り返しを防ぐ)。
-            last_ok = bool(self.records) and self.records[-1].status == "完了"
-            if self.continuous and last_ok and self.done_trials < self.trials:
+            # 連続実行は、直前の試行が正常に終わってIDLEへ来たときだけ(異常の繰り返しを
+            # 防ぐ)。停止からの復旧後はEnterを待つ。
+            if self.continuous and self._auto_next and self.done_trials < self.trials:
                 self._begin()
             elif self.done_trials >= self.trials:
                 self._finish()
