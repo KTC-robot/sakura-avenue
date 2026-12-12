@@ -13,8 +13,10 @@
 5. [ネットワーク](network.md) / [配線準備](wiring.md): 実機接続前の未確定事項
 6. [開発・コメントの書き方](development.md): 夏から継承する記述形式と検証の基準
 7. [オフライン準備](offline_env_setup.md): PiのAP運用に備えた依存の準備
-8. [実機ベンチ試験](bench.md): 車輪を浮かせたCAN・1輪・4輪の確認手順と切り分けの知見
-9. [検証記録](validation.md): 実行済みの検証と実機未確認範囲
+8. [強制停止とゲイン調整](stop_and_tuning.md): ○/OPTIONSの動作と、Piからの調整値(`--gains`)の反映手順
+9. [自動ゲイン調整](autotune.md): TUI(`sakura-autotune`)で走らせて kp/ki をベイズ最適化で探す手順
+10. [実機ベンチ試験](bench.md): 車輪を浮かせたCAN・1輪・4輪の確認手順と切り分けの知見
+11. [検証記録](validation.md): 実行済みの検証と実機未確認範囲
 
 ## 夏の資料から引き継ぐこと
 

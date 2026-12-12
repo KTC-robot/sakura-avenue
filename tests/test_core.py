@@ -1,3 +1,4 @@
+import errno
 import json
 import math
 import socket
@@ -121,3 +122,22 @@ def test_udp_localhost():
     finally:
         transport.close()
         receiver.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "raises"), [(errno.ENETUNREACH, False), (errno.EINVAL, True)]
+)
+def test_transport_drops_only_transient_send_errors(code, raises):
+    class FailingSocket:
+        def sendto(self, data, destination):
+            raise OSError(code, "send failed")
+
+    transport = UdpTransport("127.0.0.1", 50000)
+    transport.socket.close()
+    transport.socket = FailingSocket()
+    packet = Packet(0, Action.DISARM)
+    if raises:
+        with pytest.raises(OSError):
+            transport.send(packet)
+    else:
+        transport.send(packet)

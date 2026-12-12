@@ -85,3 +85,34 @@ PS実デバイスでの軸・ボタン・無線切断、Piの5GHz AP、C5の無�
 - 取り付け符号の確定(`vehicle_config.hpp` の `kSlots` は全輪+1の仮置き)。
 - 物理インターロックのGPIO(未配線)、接地走行、停止距離/時間、高速域でのゲイン妥当性、バス終端と配線長。
 - アプリケーション認証とリプレイ保護(UDP v1は隔離ベンチ専用)。
+
+## 強制停止とゲイン調整(2026-11-28)
+
+[強制停止とゲイン調整](stop_and_tuning.md) の追加時に、実機なしで確認した範囲です。
+
+| 検証 | コマンド | 結果 |
+|---|---|---|
+| Python | `uv run ruff check .` / `uv run ruff format --check .` / `uv run pytest -q` | 成功、**89 passed** |
+| ホストC++ | `cmake --build build/host` / `ctest --test-dir build/host` | 成功(-Werror)、1/1 suite passed |
+| 静的解析 | clang-format 23.1.5、clang-tidy(ホストビルド対象) | 指摘なし |
+| ESP32-C5ビルド | `pio run -e esp32c5_rx -e esp32c5_motor_bench -e esp32c5_omni_bench -e esp32c5_can_selftest` | 4環境とも成功、`platform/` に警告なし |
+
+テスト内容: BRAKEの状態遷移(ARMEDからのみブレーキ、FAULTは解除しない、ARMには再度ニュートラルDISARMが必要)、ブレーキ電流の向き、解除条件(100RPM未満・1秒・不健全・BRAKE継続でも再開しない)、ブレーキ開始時の積分リセット、調整値の範囲検査と速度上限への変換、可変電流上限でのanti-windup、SG/SPの固定バイト列(Python/C++共通)、SGが連番・受信期限・安全状態を変えないこと、DISARM以外・ブレーキ中・範囲外の拒否、Piのファイル監視・再送・反映待ち・再起動検出、○/OPTIONSのボタン処理。
+
+未検証: 実機でのブレーキと停止時間、回生による電源電圧、NVS書き込み時間とその間のFAULT、再起動後の保存値の読込。確認項目は [stop_and_tuning.md](stop_and_tuning.md#実機で未確認の項目) にあります。
+
+## 自動ゲイン調整(2026-11-28)
+
+[自動ゲイン調整](autotune.md)(`sakura-autotune`、テレメトリ `SR`)の追加時に、実機なしで確認した範囲です。
+
+| 検証 | コマンド | 結果 |
+|---|---|---|
+| Python | `uv run ruff check .` / `uv run ruff format --check .` / `uv run pytest -q` | 成功、**105 passed** |
+| ホストC++ | `cmake --build build/host` / `ctest --test-dir build/host` | 成功、1/1 suite passed |
+| 静的解析 | clang-format、clang-tidy(ホストビルド対象) | 指摘なし |
+| ESP32-C5ビルド | `pio run -e esp32c5_rx -e esp32c5_motor_bench -e esp32c5_omni_bench` | 3環境とも成功 |
+| TUI | UDPの擬似ESP(Pythonの1次遅れモデル)を相手に `sakura-autotune` を起動 | 3試行の一巡と最良値の保存、spaceでの停止→`r`でやり直し、走行中の `q` での基準値への戻しを確認 |
+
+テスト内容: `SR` の固定バイト列(Python/C++共通)と不正パケットの拒否、ベイズ最適化が2次元の評価関数で最小点付近へ収束すること、評価値の各項、自動走行の往復で戻ることと片道距離の上限、試行の状態機械(一巡・停止キー・やり直し・不良記録・テレメトリ途絶・FAULT・手動操作の終了条件)、画面の文字列。
+
+未検証: 実機でのテレメトリの到達率と制御周期への影響、床での自動走行、見つかったゲインの妥当性。確認項目は [autotune.md](autotune.md#実機で未確認の項目) にあります。

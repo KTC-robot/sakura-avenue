@@ -65,6 +65,13 @@ uv run sakura-pilot --host 10.42.0.50 --port 50000 --source-port 50001
 スティック全開の速度は、`platform/control/vehicle_config.hpp` の `kSpeedFraction`(最高速に対する割合、現在0.8)で決まります。最高回転数は `kOutputRatedRpm`(M3508 P19の定格482RPM×減速比19)で、全開は約7300RPM(車輪周速約2m/s)です。**初めての接地走行は `kSpeedFraction` を小さくして始めてください。**
 4. PSボタンまたはCtrl-Cで停止します(DISARMを送って終了)。
 
+### 強制停止とゲイン調整
+
+- **○ボタン**で強制停止(DISARMと全輪ブレーキ)、**OPTIONSボタン**で復旧します。○はソフトウェアの停止で、物理非常停止の代わりにはなりません。
+- `--gains gains.toml`(`gains.example.toml` をコピー)を付けると、Piからゲイン・電流上限などを変えられます。反映はDISARM中だけで、ESPに保存されます。
+
+手順・調整値の範囲・ログの意味は [強制停止とゲイン調整](stop_and_tuning.md) を参照してください。
+
 Piのログに `STATUS=ARMED モータOK` が1秒ごとに出れば、通信とモーターは健全です。`--no-arm` を付けるとDISARMのみで、ARM/DRIVEは送りません。
 
 ## うまくいかないとき
@@ -73,7 +80,7 @@ Piのログに `STATUS=ARMED モータOK` が1秒ごとに出れば、通信と�
 |---|---|
 | ESPがWi-Fiにつながらない | SSID/パスワード、5GHzのAPか、`static_*` が3つ揃っているか |
 | `STATUS応答なし` | `peer_ip`/`peer_port` がPiと一致しているか、`--source-port` が `peer_port` と同じか |
-| ARMされない | スティックがニュートラルか、`STATUS` とESPのシリアルログのFAULT理由 |
+| ARMされない | スティックがニュートラルか、`STATUS` とESPのシリアルログのFAULT理由。強制停止中ならOPTIONSで復旧。`--gains` 使用時は `調整値を反映しました` が出ているか |
 | `モータNG` | CAN配線、C620の電源、`feedback` の鮮度([bench.md](bench.md)) |
 | 動かない・FAULT | ESPがARMEDでないと報告すると、Piが自動でDISARMからやり直します(`受信側がARMEDでないため…` のログ)。直らなければESPシリアルの `wifi/can/fb/inter` のどれが0かを確認 |
 

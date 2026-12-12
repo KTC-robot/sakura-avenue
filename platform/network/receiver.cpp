@@ -12,6 +12,21 @@ bool Receiver::receive(const std::string &ip, uint16_t port,
                        bool healthy) {
   if (ip != peer_ || port != port_)
     return false;
+  if (is_tuning(bytes, size)) {
+    Tuning values{};
+    if (!decode_tuning(bytes, size, values)) {
+      safety.fault();
+      demand = {};
+      return false;
+    }
+    TuningResult result = TuningResult::Applied;
+    if (safety.state != State::Disarm || safety.braking)
+      result = TuningResult::NotDisarmed;
+    else if (!valid_tuning(values))
+      result = TuningResult::OutOfRange;
+    tuning = TuningRequest{result, values};
+    return safety.state == State::Armed;
+  }
   Packet packet;
   if (!decode(bytes, size, packet)) {
     safety.fault();

@@ -41,7 +41,7 @@
 | `arm` | 駆動を許可(これだけでは回らない) |
 | `m <id> <rpm>` | PIでRPM追従を3秒。|rpm|≦300 |
 | `c <id> <counts>` | 開ループ電流(C620生値)を3秒。|counts|≦800。動き出しの確認用 |
-| `g <kp> <ki>` | PIゲイン変更(停止中のみ)。`omni_bench` と本番の既定は `vehicle_config.hpp` の kp=10, ki=3。`motor_bench` は参考値 kp=1, ki=0.2 |
+| `g <kp> <ki>` | PIゲイン変更(停止中のみ。本番ファームではPiの `--gains` で変更する: [stop_and_tuning.md](stop_and_tuning.md))。`omni_bench` と本番の既定は `vehicle_config.hpp` の kp=10, ki=3。`motor_bench` は参考値 kp=1, ki=0.2 |
 | `s` / `disarm` | 即時ゼロ電流・DISARM |
 
 安全制限: 動かす輪は1つ、電流±1500、実測500RPM超・CAN異常・FB100ms欠落・3秒経過で即停止。試験手順:

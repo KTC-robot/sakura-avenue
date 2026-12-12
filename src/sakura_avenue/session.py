@@ -14,6 +14,7 @@ class Phase(Enum):
     LINKING = auto()
     ARMING = auto()
     DRIVING = auto()
+    STOPPED = auto()  # 強制停止中。recover()までBRAKEを送り続ける。
 
 
 class ArmSession:
@@ -23,6 +24,7 @@ class ArmSession:
     続くまでDISARMを送る。成立後にARMをarm_packets回送り、以降はDRIVEを送る。
     ARM中にスティックが動いたら、LINKINGからやり直す。受信側がARMEDでないと
     報告したときも、LINKINGからやり直す(on_status)。
+    stop()で強制停止(BRAKE送信)し、recover()でLINKINGからやり直す。
     """
 
     # ARM送信の完了から、受信側の状態報告を信用するまでの猶予[s]。
@@ -68,19 +70,44 @@ class ArmSession:
             or now - self._driving_since < self.STATUS_GRACE_S
         ):
             return False
+        self._relink()
+        return True
+
+    def _relink(self) -> None:
         self.phase = Phase.LINKING
         self._since = None
         self._sent = 0
         self._driving_since = None
+
+    def stop(self) -> None:
+        """強制停止する。recover()まで、入力に関係なくBRAKEを送る。"""
+        self._relink()
+        self.phase = Phase.STOPPED
+
+    def recover(self) -> bool:
+        """強制停止から復旧する。LINKING(DISARM送信)から通常の手順でARMする。
+
+        Returns:
+            強制停止中で、復旧を始めたらTrue。
+        """
+        if self.phase != Phase.STOPPED:
+            return False
+        self._relink()
         return True
 
-    def update(self, now: float, command: DriveCommand) -> tuple[Action, DriveCommand]:
+    def update(
+        self, now: float, command: DriveCommand, hold: bool = False
+    ) -> tuple[Action, DriveCommand]:
         """今回送るべき操作と走行要求を返す。
 
         Args:
             now: 単調時計[s]。
             command: 現在のコントローラー入力から作った走行要求。
+            hold: TrueならLINKINGに留まりARMしない(調整値の反映待ち)。
+                解除後はそこからlink_timeを数え直す。
         """
+        if self.phase == Phase.STOPPED:
+            return Action.BRAKE, NEUTRAL
         if self.phase == Phase.DRIVING:
             return Action.DRIVE, command
         if command != NEUTRAL:
@@ -92,7 +119,9 @@ class ArmSession:
         if self._since is None:
             self._since = now
         if self.phase == Phase.LINKING:
-            if not self.auto_arm or now - self._since < self.link_time:
+            if hold:
+                self._since = now
+            if hold or not self.auto_arm or now - self._since < self.link_time:
                 return Action.DISARM, NEUTRAL
             self.phase = Phase.ARMING
             self._sent = 0

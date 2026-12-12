@@ -44,7 +44,7 @@ bool UdpSocket::poll(Receiver &receiver, uint64_t now, bool healthy) {
     return false;
   // Bounded work prevents an input flood from starving the safety/control tick.
   for (int i = 0; i < 8; i++) {
-    uint8_t bytes[packet_size + 1];
+    uint8_t bytes[max_packet_size];
     sockaddr_in source{};
     socklen_t length = sizeof(source);
     int n = recvfrom(fd_, bytes, sizeof(bytes), 0,

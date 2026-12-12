@@ -21,6 +21,8 @@ bool WifiStation::begin(const char *ssid, const char *password,
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
+  // 省電力(既定で有効)はAPがパケットを溜めてまとめて届けるため、受信期限を超える。
+  WiFi.setSleep(false);
   if (esp_wifi_set_country_code(country, true) != ESP_OK)
     return false;
   if (!WiFi.setBandMode(WIFI_BAND_MODE_5G_ONLY))

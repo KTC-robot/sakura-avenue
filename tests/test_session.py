@@ -221,6 +221,154 @@ def test_receiver_recovers_when_it_was_not_ready_at_first():
     assert s.phase == Phase.DRIVING
 
 
+def test_stop_sends_brake_until_recover():
+    s = ArmSession(link_time=1.0, arm_packets=3)
+    t = _drive(s)
+    s.stop()
+    assert s.phase == Phase.STOPPED
+    # スティックを動かしていてもBRAKEのみ。状態報告でもやり直さない。
+    assert s.update(t, MOVED) == (Action.BRAKE, NEUTRAL)
+    assert s.on_status(t + 5.0, armed=False) is False
+    assert s.update(t + 5.0, NEUTRAL)[0] == Action.BRAKE
+    assert s.recover() is True
+    assert s.recover() is False  # 停止中でなければ何もしない
+    assert s.update(t + 5.0, NEUTRAL)[0] == Action.DISARM
+    assert s.update(t + 5.5, NEUTRAL)[0] == Action.DISARM
+    assert s.update(t + 6.01, NEUTRAL)[0] == Action.ARM
+
+
+def test_hold_blocks_arm_and_restarts_link_time():
+    s = ArmSession(link_time=1.0)
+    s.update(0.0, NEUTRAL)
+    assert s.update(2.0, NEUTRAL, hold=True)[0] == Action.DISARM
+    assert s.update(2.5, NEUTRAL)[0] == Action.DISARM  # 解除から数え直す
+    assert s.update(3.01, NEUTRAL)[0] == Action.ARM
+
+
+def test_brake_reference_safety():
+    """参照安全状態機械: ARMEDからのBRAKEだけブレーキし、FAULTは解除しない。"""
+    safety = Safety()
+    safety.accept(Packet(0, Action.BRAKE), 0.0)
+    assert safety.state == State.DISARM and not safety.braking
+    safety.fault()
+    safety.accept(Packet(1, Action.BRAKE), 0.01)
+    assert safety.state == State.FAULT
+    safety.accept(Packet(2, Action.DISARM), 0.02)
+    assert safety.accept(Packet(3, Action.ARM), 0.03)
+    assert not safety.accept(Packet(4, Action.BRAKE), 0.04)
+    assert safety.state == State.DISARM and safety.braking
+    assert not safety.accept(Packet(5, Action.ARM), 0.05)  # 先にDISARMが要る
+    safety.accept(Packet(6, Action.DISARM), 0.06)
+    assert safety.accept(Packet(7, Action.ARM), 0.07)
+    assert not safety.braking
+
+
+def test_stop_and_recover_with_reference_receiver():
+    s = ArmSession(link_time=0.5, arm_packets=3)
+    safety = Safety()
+    seq, now = 0, 0.0
+
+    def step(command=NEUTRAL):
+        nonlocal seq, now
+        action, cmd = s.update(now, command)
+        safety.accept(Packet(seq, action, cmd), now)
+        seq, now = seq + 1, now + 0.02
+        return action
+
+    while s.phase != Phase.DRIVING:
+        step()
+    assert step(MOVED) == Action.DRIVE and safety.state == State.ARMED
+    s.stop()
+    assert step(MOVED) == Action.BRAKE
+    assert safety.state == State.DISARM and safety.braking
+    for _ in range(20):
+        step(MOVED)
+    assert safety.state == State.DISARM
+    s.recover()
+    for _ in range(60):
+        step()
+    assert safety.state == State.ARMED and not safety.braking
+
+
+def _button_cli(monkeypatch, script):
+    """scriptの(周期, ボタン, 状態)を順に入力し、送ったActionの列を返す。"""
+    import sakura_avenue.main as pilot
+    from sakura_avenue.controller.model import ButtonEvent
+
+    packets, clock, calls = [], {"t": 0.0}, {"n": 0}
+
+    def read_events(timeout):
+        calls["n"] += 1
+        if calls["n"] > 300:
+            raise KeyboardInterrupt
+        return [ButtonEvent(b, st) for n, b, st in script if n == calls["n"]]
+
+    fake = SimpleNamespace(axis_info={}, read_events=read_events, close=lambda: None)
+
+    class Transport:
+        def __init__(self, *args):
+            pass
+
+        def send(self, packet):
+            packets.append(packet.action)
+
+        def poll_status(self):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pilot, "find_controller", lambda: fake)
+    monkeypatch.setattr(pilot, "UdpTransport", Transport)
+    monkeypatch.setattr(pilot.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(
+        pilot.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + 0.02)
+    )
+    monkeypatch.setattr(
+        "sys.argv", ["sakura-pilot", "--host", "127.0.0.1", "--port", "50000"]
+    )
+    pilot.main()
+    return packets
+
+
+def test_cli_circle_stops_and_options_recovers(monkeypatch):
+    import sakura_avenue.main as pilot
+    from sakura_avenue.controller.enum import ButtonCode, ButtonState
+
+    A = pilot.Action
+    actions = _button_cli(
+        monkeypatch,
+        [
+            (100, ButtonCode.CIRCLE_BTN, ButtonState.PRESSED),
+            (101, ButtonCode.CIRCLE_BTN, ButtonState.RELEASED),
+            (150, ButtonCode.OPTIONS_BTN, ButtonState.PRESSED),
+        ],
+    )
+    assert actions[98] == A.DRIVE
+    assert actions[99:149] == [A.BRAKE] * 50
+    after = actions[149:]
+    assert after[0] == A.DISARM
+    assert A.ARM in after and A.DRIVE in after
+    assert A.BRAKE not in after
+
+
+def test_cli_stop_wins_over_recover(monkeypatch):
+    import sakura_avenue.main as pilot
+    from sakura_avenue.controller.enum import ButtonCode, ButtonState
+
+    A = pilot.Action
+    actions = _button_cli(
+        monkeypatch,
+        [
+            (100, ButtonCode.CIRCLE_BTN, ButtonState.PRESSED),
+            (100, ButtonCode.OPTIONS_BTN, ButtonState.PRESSED),
+            # ○を押したままのOPTIONSも無視する
+            (120, ButtonCode.OPTIONS_BTN, ButtonState.PRESSED),
+        ],
+    )
+    assert set(actions[99:-1]) == {A.BRAKE}
+
+
 def test_cli_rejects_auto_arm_rate_slower_than_receiver_timeout(monkeypatch):
     import sakura_avenue.main as pilot
 
