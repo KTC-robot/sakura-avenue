@@ -6,6 +6,8 @@
  * @brief 1台のmotorに対するPI速度制御と積分状態を定義する。
  */
 
+#include "control/reference_gains.hpp"
+
 #include <cstdint>
 
 /**
@@ -38,6 +40,22 @@ public:
    */
   void reset();
 
+  /**
+   * @brief PIゲインを変更する(ベンチ調整用)。既定は reference_gains.hpp の値。
+   * @param kp 比例ゲイン[カウント/RPM]。
+   * @param ki 積分ゲイン[カウント/(RPM・s)]。
+   */
+  void setGains(float kp, float ki);
+
+  /**
+   * @brief 電流指令の上限(±)を変更する。anti-windupもこの上限で判定する。
+   * @param limit 上限[C620生値]。0より大きく MAX_CURRENT_COMMAND 以下に丸める。
+   */
+  void setCurrentLimit(float limit);
+
 private:
+  float kp_ = SPEED_KP;                                   ///< 比例ゲイン。
+  float ki_ = SPEED_KI;                                   ///< 積分ゲイン。
+  float limit_ = static_cast<float>(MAX_CURRENT_COMMAND); ///< 電流指令の上限。
   float integral_ = 0.0f; ///< 定常偏差を補うために保持する誤差の時間積分値。
 };

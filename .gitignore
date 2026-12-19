@@ -8,8 +8,20 @@ __pycache__/
 *.egg-info/
 config.local.*
 secrets.*
+gains.toml
 build/
 firmware/
 
 # OS metadata
 .DS_Store
+gains.best.toml
+autotune_log.csv
+
+# Operator keys / IDE / local agent config
+operator.key
+operator.key.hpp
+*.key
+.idea/
+.idea
+.claude/
+.mcp.json
