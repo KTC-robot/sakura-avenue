@@ -9,58 +9,59 @@
 #include "servo/servo.hpp"
 
 void setup() {
-    Serial.begin(115200);
+  Serial.begin(115200);
 
-    servobegin();
+  servobegin();
 
-    zeropoint();
+  zeropoint();
 
-    
-
-    Serial.println("Servo test ready");
-    Serial.println("\n dice command");
-    Serial.println("dice 0 1 / bottle_grip 0 1 / dice_grip 0 1");
-    Serial.println("操作指定 チャンネル 角度");
+  Serial.println("Servo test ready");
+  Serial.println("\n dice command");
+  Serial.println("dice 0 1 / bottle_grip 0 1 / dice_grip 0 1");
+  Serial.println("操作指定 チャンネル 角度");
 }
 void loop() {
-    if (Serial.available() > 0) {
-        String command = Serial.readStringUntil('\n');
-        command.trim();
+  if (Serial.available() > 0) {
+    String command = Serial.readStringUntil('\n');
+    command.trim();
 
-        if (command.length() < 5) return;
+    if (command.length() < 5)
+      return;
 
-        char mode = command.charAt(0);
-        String args = command.substring(2);
+    char mode = command.charAt(0);
+    String args = command.substring(2);
 
-        int separator = args.indexOf(' ');
+    int separator = args.indexOf(' ');
 
-        if (separator < 0) return;
+    if (separator < 0)
+      return;
 
-        int channel = args.substring(0, separator).toInt();
-        int angle = args.substring(separator + 1).toInt();
+    int channel = args.substring(0, separator).toInt();
+    int angle = args.substring(separator + 1).toInt();
 
-        if (channel < 0 || channel >= 16) return;
+    if (channel < 0 || channel >= 16)
+      return;
 
-        switch (mode) {
-            case 'a':
-                if (angle >= 0 && angle < 2) {
-                    bottlegrip(channel, angle);
-                }
-                break;
+    switch (mode) {
+    case 'a':
+      if (angle >= 0 && angle < 2) {
+        bottlegrip(channel, angle);
+      }
+      break;
 
-            case 'b':
-                if (angle >= 0 && angle < 2) {
-                    dicegrip(channel, angle);
-                }
-                break;
+    case 'b':
+      if (angle >= 0 && angle < 2) {
+        dicegrip(channel, angle);
+      }
+      break;
 
-            case 'c':
-                if (angle >= 0 && angle < 4) {
-                    dicerotate(channel, angle);
-                }
-                break;
-        }
+    case 'c':
+      if (angle >= 0 && angle < 4) {
+        dicerotate(channel, angle);
+      }
+      break;
     }
+  }
 }
 /*
 void loop() {

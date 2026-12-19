@@ -8,18 +8,18 @@
 #include "relay/relay.hpp"
 
 void setup() {
-    Serial.begin(115200);
+  Serial.begin(115200);
 
-    relaybegin();
+  relaybegin();
 
-    Serial.println("relay test ready");
+  Serial.println("relay test ready");
 }
 
-void loop(){
-    if (Serial.available() > 0){
-        relaytoggle(1);
-        relaystate(1);
-        relaytoggle(2);
-        relaystate(2);
-    }
+void loop() {
+  if (Serial.available() > 0) {
+    relaytoggle(1);
+    relaystate(1);
+    relaytoggle(2);
+    relaystate(2);
+  }
 }
